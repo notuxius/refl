@@ -1,3 +1,3 @@
 """Relf's semantic version."""
 
-__version__ = "0.51.2"
+__version__ = "0.51.4"

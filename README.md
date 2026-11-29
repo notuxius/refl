@@ -34,7 +34,9 @@ Drag a divider to resize a column. Double-click it to fit the heading and the va
 
 Right-click any column header to show or hide columns in the app list. The menu lists every column in table order. Relf remembers your choices across views and restarts. At least one text column stays visible.
 
-Select **Item icon** in the column menu or **Show item icons** in Options to display the icon column before **Name**. ISO images show a CD icon. For Microsoft Store web installers, Relf looks up the product logo in the background and saves it for offline use. On Windows, Relf reads EXE, MSI, and ZIP icons in the background. For ZIPs, it tries the extracted app executable, then EXEs inside the archive from the shallowest folder first, then packaged ICO files. For an app without embedded artwork, place a 16 × 16 PNG in the app list’s `icons` subfolder with the same base filename as its recipe. Other rows use the Relf icon.
+Select **Item icon** in the column menu or **Show item icons** in Options to display the icon column before **Name**. ISO images show a CD icon. For Microsoft Store web installers, Relf looks up the product logo in the background and saves it for offline use. On Windows, Relf reads EXE, MSI, and ZIP icons in the background. If a download recipe specifies the running app’s EXE, Relf tries its icon before the downloaded package. For ZIPs, it tries the extracted app executable, then EXEs inside the archive from the shallowest folder first, then packaged ICO files. For an app without embedded artwork, place a 16 × 16 PNG in the app list’s `icons` subfolder with the same base filename as its recipe. Other rows use the Relf icon.
+
+Set `icon_exe` in a download recipe to use the embedded icon from a specific Windows executable. Use a full path, which can contain environment variables such as `%LOCALAPPDATA%`. Relf tries `icon_exe` before the running app’s EXE. The **Running app EXE** setting still controls which process Relf can close during updates.
 
 Select an app in the app list and click **Update selected** to update that app. The button changes to **Cancel** while the update runs.
 

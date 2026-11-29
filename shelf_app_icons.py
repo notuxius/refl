@@ -1,6 +1,6 @@
 """Load catalog icons for disc images and locally downloaded Windows applications."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 import ctypes
 from functools import cache, lru_cache
 from http.client import HTTPException
@@ -202,7 +202,14 @@ def load_app_icon(job, dest):
             return None
         if job.primary(job.archive or job.asset_pattern).lower().endswith(".iso"):
             return _disc_icon()
-        if sys.platform != "win32" or dest.drive.startswith("\\\\"):
+        if sys.platform != "win32":
+            return None
+        for installed in dict.fromkeys((job.icon_exe, job.running_exe)):
+            if installed and not installed.drive.startswith("\\\\"):
+                with suppress(OSError, ValueError):
+                    if icon := file_icon(installed, tuple(stamp(installed))):
+                        return icon
+        if dest.drive.startswith("\\\\"):
             return None
         root = job.cache_root(dest)
         state = read_state(root, "current.json") or read_state(root, "pending.json")

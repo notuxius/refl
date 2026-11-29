@@ -18,14 +18,17 @@ WAIT_OBJECT_0 = 0
 
 
 def running_executable(data):
-    value = data.get("running_exe", "")
+    return configured_executable(data.get("running_exe", ""), "Enter the full path to the running app's EXE file.")
+
+
+def configured_executable(value, error):
     if isinstance(value, str):
         if not value.strip():
             return None
         path = Path(os.path.expandvars(value.strip()))
         if path.is_absolute() and path.suffix.lower() == ".exe":
             return path
-    raise ValueError("Enter the full path to the running app's EXE file.")
+    raise ValueError(error)
 
 
 class WindowsProcesses:

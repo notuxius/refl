@@ -1811,6 +1811,42 @@ class DesktopTest(unittest.TestCase):
             self.assertEqual(self.ui.tree.item(item, "image"), (str(icon),))
         self.assertFalse(any(call.args[0].exists() for call in extract.call_args_list))
 
+    @unittest.skipUnless(sys.platform == "win32", "Executable icons require Windows")
+    def test_catalog_icon_prefers_configured_executables_and_falls_back_to_installer(self):
+        key = self.keys[0]
+        recipe_path = Path(key)
+        installed = self.dest.parent / "app.exe"
+        installed.touch()
+        icon_exe = self.dest.parent / "icon.exe"
+        icon_exe.touch()
+        recipe = json.loads(recipe_path.read_text())
+        recipe_path.write_text(json.dumps({**recipe, "running_exe": str(installed), "icon_exe": str(icon_exe)}))
+        self.ui.reload()
+        root = self.ui.jobs[key].cache_root(self.dest)
+        release = "1" * 32
+        installer = root / "releases" / release / "setup.exe"
+        installer.parent.mkdir(parents=True)
+        installer.touch()
+        (root / "current.json").write_text(json.dumps({
+            "version": "1", "release": release, "archive": installer.name,
+            "sha256": {installer.name: hashlib.sha256(b"").hexdigest()},
+        }))
+
+        artwork = tk.PhotoImage(master=self.root, width=16, height=16)
+        icons = {}
+        for executable, color in ((icon_exe, "#56eb34"), (installed, "#eb3456"), (installer, "#3456eb")):
+            artwork.put(color, to=(0, 0, 16, 16))
+            icons[executable] = artwork.data(format="png")
+        self.ui.show_app_icons.set(True)
+        with patch("shelf_app_icons.file_icon", side_effect=lambda path, _: icons[path]):
+            for expected in icons:
+                self.ui.reload()
+                self.wait_for(lambda: not self.ui.icon_requests)
+                icon = self.ui.app_images[key]
+                self.assertEqual(icon.data(format="png"), icons[expected])
+                self.assertEqual(self.ui.tree.item(key, "image"), (str(icon),))
+                expected.unlink()
+
     def test_catalog_icon_supplies_artwork_for_an_app_without_an_embedded_icon(self):
         key, other = self.keys
         folder = self.ui.catalog / "icons"

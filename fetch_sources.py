@@ -26,7 +26,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from shelf_cancel import check_canceled, file_sha256, publisher_items, read_chunks, wait_cancellable
 from shelf_message import message
 from shelf_pe_version import pe_file_version
-from shelf_running_app import running_executable
+from shelf_running_app import configured_executable, running_executable
 from shelf_version import __version__
 from shelf_windows_iso import open_windows_iso
 
@@ -255,6 +255,7 @@ class Recipe:
     direct_version: str = ""
     iso_mirror: tuple[str, str] | None = None
     running_exe: Path | None = None
+    icon_exe: Path | None = None
 
     @classmethod
     def read(cls, path):
@@ -383,6 +384,7 @@ class Recipe:
                    apply_custom_settings=apply_settings, settings_files=settings, updates_disabled=updates_disabled,
                    direct_version=direct_version, companions=companions, iso_mirror=iso_mirror,
                    running_exe=running_executable(data),
+                   icon_exe=configured_executable(data.get("icon_exe", ""), "Enter the full path to the icon EXE file."),
                    companion_dir=path.parent / "companions" / path.stem if path is not None else None, **metadata)
 
     def id_keys(self):
