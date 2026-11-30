@@ -144,7 +144,7 @@ def tree_members(state):
 
 def check_link(path):
     if path.is_symlink() or path.is_junction():
-        raise ValueError(f"Unexpected link in item directory: {path}")
+        raise ValueError(message("Unexpected link in item directory: {path}", path=path))
 
 
 def retry_readonly_removal(remove, path, error):
@@ -252,13 +252,13 @@ def companion_files(source, target):
             live = target.parent / relative
             check_link(live)
             if relative.parts[0].casefold() == target.name.casefold():
-                raise ValueError(f"A companion file conflicts with the published item: {relative}")
+                raise ValueError(message("A companion file conflicts with the published item: {path}", path=relative))
             if path.is_dir():
                 collect(path)
             elif path.is_file():
                 files[relative] = path
             else:
-                raise ValueError(f"Unsupported companion file: {path}")
+                raise ValueError(message("Unsupported companion file: {path}", path=path))
     check_link(target.parent)
     collect(source)
     return files
@@ -269,7 +269,7 @@ def portable_settings(recipe, files):
     if recipe.apply_custom_settings:
         for relative in recipe.settings_files or ():
             if relative not in files:
-                raise ValueError(f"Missing portable config: {relative}")
+                raise ValueError(message("Missing portable config: {path}", path=relative))
         if not settings:
             raise ValueError("No portable configuration files found.")
     return settings
@@ -390,7 +390,7 @@ class Output:
         if not issue and self.shortcut:
             link = published.get("shortcut", {})
             if self.shortcut != Path(link.get("path", "")):
-                return f"Create Start menu shortcut: {self.shortcut}"
+                return message("Create Start menu shortcut: {path}", path=self.shortcut)
             issue = file_issue(self.shortcut, link.get("sha256"), link.get("stat"), full)
         return issue
 
@@ -587,11 +587,11 @@ def publish_tree(root, folder, state, output):
         shutil.copytree(folder / "files", ready)
         for name in names:
             if digest(ready / name[6:]) != state["sha256"][name]:
-                raise ValueError(f"Invalid staged item file: {name}")
+                raise ValueError(message("Invalid staged item file: {name}", name=name))
         for relative, source in output.companions.items():
             existing = live / relative
             if existing.is_dir():
-                raise ValueError(f"Companion file conflicts with an existing directory: {relative}")
+                raise ValueError(message("Companion file conflicts with an existing directory: {path}", path=relative))
             key = relative.as_posix()
             # On first import replace a pristine publisher default with the saved settings.
             old_default = old_state["sha256"].get("files/" + key)
@@ -605,13 +605,13 @@ def publish_tree(root, folder, state, output):
             destination = ready / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             if destination.is_dir():
-                raise ValueError(f"Companion file conflicts with a package directory: {relative}")
+                raise ValueError(message("Companion file conflicts with a package directory: {path}", path=relative))
             shutil.copy2(source, destination)
         if live.exists():
             for path in live.rglob("*"):
                 relative = path.relative_to(live)
                 if path.is_symlink() or path.is_junction():
-                    raise ValueError(f"Unexpected link in item directory: {path}")
+                    raise ValueError(message("Unexpected link in item directory: {path}", path=path))
                 if relative in old_files or (ready / relative).exists():
                     continue
                 if path.is_dir():
@@ -682,7 +682,7 @@ def publish(root, recipe, state, output, archive, previous, previous_versions):
         if not output.tree and file_issue(target, checksum, None, True):
             previous_path = (previous or {}).get("published", {}).get("path")
             if output.template and target.exists() and (not previous_path or target != Path(previous_path)):
-                raise ValueError(f"A different file already exists at {target}")
+                raise ValueError(message("A different file already exists at {path}", path=target))
             with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".releaseshelf-", delete=False) as handle:
                 temp = Path(handle.name)
                 with source.open("rb") as stream:

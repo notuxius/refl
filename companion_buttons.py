@@ -10,7 +10,7 @@ from tkinter import ttk
 from fetch_sources import companion_actions
 from fetch_store import apply_published_settings, check_link
 from shelf_i18n import tr
-from shelf_message import error_detail
+from shelf_message import error_detail, message
 
 
 def install_and_restore(path, job, recipe_path, dest, restore_settings, *, restore_companions=True):
@@ -34,10 +34,10 @@ def install_and_restore(path, job, recipe_path, dest, restore_settings, *, resto
                             cwd=path.parent, env=env, capture_output=True, encoding="utf-8", errors="replace",
                             creationflags=subprocess.CREATE_NO_WINDOW)
     if result.returncode not in (0, 1641, 3010):
-        raise ValueError(result.stderr.strip() or f"{path.name} exited with code {result.returncode}.")
+        raise ValueError(result.stderr.strip() or message("{name} exited with code {code}.", name=path.name, code=result.returncode))
     if restore_settings and not job.companions.script:
         if not apply_published_settings(replace(job, apply_custom_settings=True), dest):
-            raise ValueError(f"Could not locate the published settings destination for {path.name}.")
+            raise ValueError(message("Could not locate the published settings destination for {name}.", name=path.name))
     if restore_companions and job.companions.script:
         open_companion(recipe_path.parent / "companions" / recipe_path.stem,
                        job.companions.script, "run", job.companions.admin, app_folder=path.parent)
@@ -53,7 +53,7 @@ def open_companion(root, relative, action, admin=False, *, app_folder=None):
         root = root / part
         check_link(root)
     if not path.is_file():
-        raise FileNotFoundError(f"Missing companion file: {path}")
+        raise FileNotFoundError(message("Missing companion file: {path}", path=path))
     if action == "folder":
         explorer = Path(os.environ["SystemRoot"]) / "explorer.exe"
         os.startfile(explorer, arguments=f'/select,"{path}"')
@@ -67,10 +67,11 @@ def open_companion(root, relative, action, admin=False, *, app_folder=None):
         # Pass the path as a quoted PowerShell literal, including apostrophes and dollar signs.
         literal = str(path).replace("'", "''")
         folder = str(app_folder or "").replace("'", "''")
+        prompt = tr("Press Enter to close").replace("'", "''")
         command = ("$ErrorActionPreference = 'Stop'\n"
                    f"$env:RELEASESHELF_APP_FOLDER = '{folder}'\n"
                    f"try {{ & '{literal}' }} catch {{ Write-Host $_ -ForegroundColor Red }}\n"
-                   "[void](Read-Host 'Press Enter to close')")
+                   f"[void](Read-Host '{prompt}')")
         encoded = base64.b64encode(command.encode("utf-16le")).decode("ascii")
         args = subprocess.list2cmdline(["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass",
                                        "-EncodedCommand", encoded])

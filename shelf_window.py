@@ -335,7 +335,8 @@ def run_checklists(events, items, history):
                 status, output, history_error = run_checklist_step(
                     item, step, item.software_folder, Path(key).parent, history)
                 if history_error or status == "Error":
-                    events.put(("failed", f"{item.name or item.id} · {step.label}: {history_error or output}"))
+                    events.put(("failed", message("{name} · {step}: {error}", name=item.name or item.id,
+                                                     step=step.label, error=history_error or output)))
             else:
                 events.put(("result", key, Result(history.summary(item))))
     except Exception as exc:

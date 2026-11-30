@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 
 from fetch_sources import CompanionActions, Recipe, companion_actions, filename
+from shelf_message import error_detail, message
 from shelf_running_app import running_executable
 from shelf_theme import write_preference
 
@@ -138,7 +139,8 @@ def apply_step(step, software_folder, directory):
                             input=step.powershell, encoding="utf-8", errors="replace", capture_output=True,
                             cwd=directory, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
     if result.returncode:
-        raise ValueError(result.stderr.strip() or result.stdout.strip() or f"PowerShell exited with {result.returncode}")
+        raise ValueError(result.stderr.strip() or result.stdout.strip()
+                         or message("PowerShell exited with {code}", code=result.returncode))
     return result.stdout.strip()
 
 
@@ -146,11 +148,11 @@ def run_checklist_step(item, step, folder, directory, history):
     try:
         output = apply_step(step, folder, directory)
     except Exception as exc:
-        status, output = "Error", str(exc)
+        status, output = "Error", error_detail(exc)
     else:
         status = "Applied"
     try:
         history.record(item.id, folder, step, status)
     except OSError as exc:
-        return status, output, str(exc)
+        return status, output, error_detail(exc)
     return status, output, ""

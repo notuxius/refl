@@ -17,6 +17,7 @@ from urllib.error import HTTPError
 from fetch_sources import (GitHubRateLimited, defer_github_checks, digest, open_url, read_page,
                            sha256, windows_product_version, write_chunks)
 from shelf_cancel import cancel_scope, publisher_items, read_chunks
+from shelf_i18n import tr
 from shelf_message import message
 from shelf_version import __version__
 
@@ -169,7 +170,14 @@ def start_update_helper(executable, stage, pids, args):
     path_key = hashlib.sha256(str(executable).casefold().encode("utf-8")).hexdigest()
     env = {**os.environ, "RELF_UPDATER_EXE": str(executable), "RELF_UPDATER_STAGE": str(stage),
            "RELF_UPDATER_PIDS": ",".join(map(str, pids)), "RELF_UPDATER_LOCK": f"Local\\Relf.Update.{path_key}",
-           "RELF_UPDATER_ARGS": subprocess.list2cmdline(args)}
+           "RELF_UPDATER_ARGS": subprocess.list2cmdline(args),
+           "RELF_UPDATER_ERROR_TITLE": tr("Relf update failed"),
+           "RELF_UPDATER_LOCKED": tr("Another Relf update is already running."),
+           "RELF_UPDATER_STILL_RUNNING": tr("Relf is still running. Close it and try again."),
+           "RELF_UPDATER_WINDOW_OPEN": tr("Another Relf window is still open. Close it and try again."),
+           "RELF_UPDATER_START_FAILED": tr("The updated Relf window could not open."),
+           "RELF_UPDATER_START_TIMEOUT": tr("The updated Relf window did not open in time."),
+           "RELF_UPDATER_BACKUP": tr("The previous executable is saved at {path}", path=stage / "previous.exe")}
     process = subprocess.Popen(
         [str(shell), "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", command],
         env=env, creationflags=subprocess.CREATE_NO_WINDOW, stdin=subprocess.DEVNULL,

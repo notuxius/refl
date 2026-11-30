@@ -28,7 +28,7 @@ function Start-Relf($readyFile, $failure) {
 
 function Show-UpdateError($detail) {
     Add-Type -AssemblyName System.Windows.Forms
-    $null = [Windows.Forms.MessageBox]::Show($detail, 'Relf update failed')
+    $null = [Windows.Forms.MessageBox]::Show($detail, $env:RELF_UPDATER_ERROR_TITLE)
 }
 
 try {
@@ -38,17 +38,17 @@ try {
     } catch [Threading.AbandonedMutexException] {
         $locked = $true
     }
-    if (!$locked) { throw 'Another Relf update is already running.' }
+    if (!$locked) { throw $env:RELF_UPDATER_LOCKED }
     $running = Get-Process -Id ($env:RELF_UPDATER_PIDS -split ',' | ForEach-Object { [int]$_ })
     foreach ($process in $running) { $null = $process.Handle }
     [IO.File]::WriteAllText([IO.Path]::Combine($stage, 'armed'), '')
     $armed = $true
     foreach ($process in $running) {
-        if (!$process.WaitForExit(30000)) { throw 'Relf is still running. Close it and try again.' }
+        if (!$process.WaitForExit(30000)) { throw $env:RELF_UPDATER_STILL_RUNNING }
     }
     $name = [WildcardPattern]::Escape([IO.Path]::GetFileNameWithoutExtension($exe))
     if (Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }) {
-        throw 'Another Relf window is still open. Close it and try again.'
+        throw $env:RELF_UPDATER_WINDOW_OPEN
     }
     $closed = $true
     [IO.File]::Replace($staged, $exe, $backup)
@@ -56,12 +56,12 @@ try {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while (![IO.File]::Exists($started)) {
         if ($next.WaitForExit(100) -and ![IO.File]::Exists($started)) {
-            throw 'The updated Relf window could not open.'
+            throw $env:RELF_UPDATER_START_FAILED
         }
         if ($timer.Elapsed.TotalSeconds -gt 45 -and ![IO.File]::Exists($started)) {
             Start-Process -FilePath "$env:SystemRoot\System32\taskkill.exe" -ArgumentList "/PID $($next.Id) /T /F" -WindowStyle Hidden -Wait
             $null = $next.WaitForExit(5000)
-            throw 'The updated Relf window did not open in time.'
+            throw $env:RELF_UPDATER_START_TIMEOUT
         }
     }
     $installed = $true
@@ -87,7 +87,7 @@ try {
     } catch {
         $restoreError = $_.Exception.Message
         if ([IO.File]::Exists($backup)) {
-            $restoreError += " The previous executable is saved at $backup"
+            $restoreError += " $env:RELF_UPDATER_BACKUP"
         }
         Show-UpdateError "$detail $restoreError"
     }

@@ -13,6 +13,7 @@ from fetch_store import (check_link, fetch_lock, is_folder_target, previous_app_
                          retry_readonly_removal, target_for_version)
 from releaseshelf import APP_DIR, load_targets, read_jobs, target_for_job
 from shelf_checklist import LocalItem
+from shelf_message import message
 
 
 DELETE = "Delete item"
@@ -28,7 +29,7 @@ class Deletion:
 
 def check_location(path):
     if not path.is_absolute() or ".." in path.parts:
-        raise ValueError(f"Expected an absolute path: {path}")
+        raise ValueError(message("Expected an absolute path: {path}", path=path))
     for part in (*reversed(path.parents), path):
         check_link(part)
 
@@ -37,7 +38,7 @@ def deletion_plan(mode, path, job, dest, targets, *, app_folder=None):
     if mode == DELETE:
         return Deletion()
     if mode != FOLDER:
-        raise ValueError(f"Unknown delete command: {mode}")
+        raise ValueError(message("Unknown delete command: {mode}", mode=message(mode)))
     folders, manifests, app_folders = set(), [], set()
     cache = None
     if isinstance(job, LocalItem):
@@ -82,7 +83,8 @@ def deletion_plan(mode, path, job, dest, targets, *, app_folder=None):
                 mapped = target_for_job(job, mappings, dest, app_folder, targets)
                 folder_mapped = is_folder_target(mapped) and mapped.parent == primary.parent
                 if not folder_mapped and target_for_version(mapped, state["version"]) != primary:
-                    raise ValueError(f"Published path no longer matches the item's target mapping: {primary}")
+                    raise ValueError(message("Published path no longer matches the item's target mapping: {path}",
+                                             path=primary))
                 if folder_mapped:
                     backup = previous_app_folder(root, primary.parent)
                     if backup.is_dir():
@@ -105,7 +107,7 @@ def deletion_plan(mode, path, job, dest, targets, *, app_folder=None):
         resolved = target.resolve()
         if (resolved == Path(resolved.anchor) or any(p.is_relative_to(resolved) for p in protected)
                 or (resolved.parent == path.parent.resolve() and resolved.suffix.lower() == ".json")):
-            raise ValueError(f"Cannot delete Relf storage or a protected folder: {target}")
+            raise ValueError(message("Cannot delete Relf storage or a protected folder: {path}", path=target))
     return Deletion(tuple(sorted(folders)), tuple(manifests), cache)
 
 

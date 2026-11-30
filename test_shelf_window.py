@@ -722,6 +722,31 @@ class DesktopTest(unittest.TestCase):
         reopened.options_button.invoke()
         self.assertEqual(reopened.options.language_button.cget("text"), "اردو")
 
+    def test_options_source_fields_and_recipe_error_use_the_selected_language(self):
+        self.ui.change_language("uk")
+        translations = catalog("uk")
+        with patch.dict(os.environ, LOCALAPPDATA=str(self.appearance.parent)):
+            self.ui.options_button.invoke()
+        options = self.ui.options
+        self.assertEqual(options.app_folder_heading.cget("text"), translations["App folder"])
+        self.assertEqual(options.previous_versions_label.cget("text"), translations["Previous versions to keep per app"])
+        self.assertEqual(options.app_folder_path.full_text, translations["Use download folder"])
+        options.destroy()
+
+        self.ui.add_button.invoke()
+        editor = self.ui.editor
+        captions = {widget.cget("text") for widget in descendants(editor)
+                    if isinstance(widget, (ttk.Label, ttk.Button, ttk.Radiobutton))}
+        for source in ("Direct download", "Version source (optional)", "Local file or folder", "Local path", "Browse…"):
+            self.assertIn(translations[source], captions)
+        editor.destroy()
+
+        path = self.ui.catalog / "broken.json"
+        path.write_text(json.dumps({"id": "broken", "restore_script": "restore.exe"}))
+        self.ui.open_editor(path)
+        expected = translations["Unsupported companion action file: {value}"].format(value="restore.exe")
+        self.assertIn(expected, self.ui.editor.detail.get("1.0", "end"))
+
     def test_download_folder_picker_saves_the_default_for_next_launch(self):
         next_folder = self.dest.with_name("Other downloads")
         next_folder.mkdir()

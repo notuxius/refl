@@ -129,7 +129,7 @@ def read_destination(setting):
     except FileNotFoundError:
         return None
     if not destination.is_absolute():
-        raise ValueError(f"Use an absolute download folder in {setting}")
+        raise ValueError(message("Use an absolute download folder in {path}", path=setting))
     return destination
 
 
@@ -221,7 +221,7 @@ def load_targets(path, dest):
             continue
         prefix, _, version = target.stem.rpartition(" ")
         if prefix and ISO_VERSION.fullmatch(version) and target.with_name(f"{prefix} {{version}}{target.suffix}") in owners:
-            raise ValueError(f"Versioned ISO target overlaps a fixed path: {target}")
+            raise ValueError(message("Versioned ISO target overlaps a fixed path: {path}", path=target))
     return targets
 
 
@@ -369,7 +369,8 @@ def read_jobs(paths):
                 kind = ChecklistLoadError if isinstance(recipe, Checklist) else Result
                 jobs[index] = (path, kind("Error", detail=detail))
             elif isinstance(recipe, Recipe) and recipe.shortcut and shortcuts[recipe.shortcut.casefold()] > 1:
-                jobs[index] = (path, Result("Error", detail=f"Duplicate Start menu shortcut: {recipe.shortcut}"))
+                jobs[index] = (path, Result("Error", detail=message("Duplicate Start menu shortcut: {name}",
+                                                             name=recipe.shortcut)))
     return jobs
 
 

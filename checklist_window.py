@@ -300,10 +300,10 @@ class ChecklistWindow(tk.Toplevel):
                 return
             i, status, detail = event
             if status == "history_error":
-                self.error.set(tr("Could not save checklist status: {error}", error=detail))
+                self.error.set(tr("Could not save checklist status: {error}", error=tr(detail)))
                 continue
             self.listing.set_values(str(i), (self.item.steps[i].label, tr(status)))
-            self.outputs[i] = detail
+            self.outputs[i] = tr(detail) if status == "Error" else detail
             if status in ("Applied", "Error"):
                 self.on_result(self.path)
             self.show_detail()

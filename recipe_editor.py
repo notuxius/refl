@@ -87,7 +87,8 @@ def save_recipe(catalog, data, path, original):
                 continue  # An unrelated invalid recipe can be repaired separately.
             if (isinstance(recipe, Recipe) and recipe.shortcut and isinstance(other_recipe, Recipe)
                     and recipe.shortcut.casefold() == other_recipe.shortcut.casefold()):
-                raise ValueError(f"Start menu shortcut {recipe.shortcut!r} is already used by {other.name}.")
+                raise ValueError(message("Start menu shortcut {shortcut!r} is already used by {filename}.",
+                                         shortcut=recipe.shortcut, filename=other.name))
             owners.update(dict.fromkeys(other_recipe.id_keys(), other.name))
         if renaming and isinstance(recipe, Recipe):
             # A previously shared ID belongs to the remaining app when repairing a duplicate.
@@ -166,7 +167,7 @@ class RecipeEditor(tk.Toplevel):
                       style="Muted.TLabel").grid(row=3, column=1, sticky="w", pady=(0, 10))
             self.field(catalog_tab, 4, "category", choices=categories)
             self.field(catalog_tab, 5, "running_exe")
-            ttk.Button(catalog_tab, text=tr("Browse."), command=self.browse_running_exe).grid(
+            ttk.Button(catalog_tab, text=tr("Browse…"), command=self.browse_running_exe).grid(
                 row=5, column=2, sticky="w", padx=(6, 0))
             self.apply_settings = tk.BooleanVar(self, self.data.get("apply_custom_settings", False))
             self.restore_after_install = tk.BooleanVar(self, self.data.get("restore_after_install", True))

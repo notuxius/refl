@@ -85,7 +85,7 @@ def companion_actions(data):
             raise ValueError("Companion actions need relative filenames.")
         path = Path(*(filename(part) for part in value.replace("\\", "/").split("/")))
         if path.suffix.lower() not in extensions:
-            raise ValueError(f"Unsupported companion action file: {value}")
+            raise ValueError(message("Unsupported companion action file: {value}", value=value))
         return path
 
     script = relative(data["restore_script"], {".ps1"}) if "restore_script" in data else None
@@ -704,7 +704,7 @@ def extract_windows_archive(archive, destination, *, prefix="", members=None):
                         continue
                     path = destination.joinpath(*(filename(part) for part in parts))
                     if not parts or path == destination or path in found:
-                        raise ValueError(f"Duplicate or invalid archive entry: {entry.name}")
+                        raise ValueError(message("Duplicate or invalid archive entry: {name}", name=entry.name))
                     found.add(path)
                     if entry.isdir():
                         path.mkdir(parents=True, exist_ok=True)
@@ -714,15 +714,15 @@ def extract_windows_archive(archive, destination, *, prefix="", members=None):
                             for chunk in read_chunks(source):
                                 target.write(chunk)
                     else:
-                        raise ValueError(f"Unsupported archive entry: {entry.name}")
+                        raise ValueError(message("Unsupported archive entry: {name}", name=entry.name))
             # Drain tar padding before waiting for the producer.
             for _ in read_chunks(process.stdout):
                 pass
             if process.wait():
                 errors.seek(0)
-                raise ValueError("Windows tar: " + errors.read(2048).decode(errors="replace").strip())
+                raise ValueError(message("Windows tar: {error}", error=errors.read(2048).decode(errors="replace").strip()))
         except tarfile.TarError as exc:
-            raise ValueError(f"Windows tar could not read {archive.name}: {exc}") from exc
+            raise ValueError(message("Windows tar could not read {name}: {error}", name=archive.name, error=exc)) from exc
         finally:
             if process.poll() is None:
                 process.kill()
@@ -750,7 +750,7 @@ def stage_release(recipe, release, folder, on_progress=None):
                                 members=None if recipe.extract_folder else recipe.extract)
         for name in recipe.extract:
             if not (extracted / name).is_file():
-                raise ValueError(f"Missing archive member: {name}")
+                raise ValueError(message("Missing archive member: {name}", name=name))
     elif recipe.extract or archive.suffix.lower() == ".zip":
         with zipfile.ZipFile(archive) as package:
             if not recipe.extract:
