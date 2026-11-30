@@ -12,6 +12,7 @@ from time import monotonic
 
 WM_CLOSE = 0x0010
 GW_OWNER = 4
+PROCESS_TERMINATE = 0x0001
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 SYNCHRONIZE = 0x00100000
 WAIT_OBJECT_0 = 0
@@ -48,10 +49,13 @@ class WindowsProcesses:
         self.image_name = bind(kernel, "QueryFullProcessImageNameW", win.BOOL,
                                win.HANDLE, win.DWORD, win.LPWSTR, win.LPDWORD)
         self.close_handle = bind(kernel, "CloseHandle", win.BOOL, win.HANDLE)
+        self.terminate_process = bind(kernel, "TerminateProcess", win.BOOL, win.HANDLE, win.UINT)
         self.wait = bind(kernel, "WaitForSingleObject", win.DWORD, win.HANDLE, win.DWORD)
         self.enum_windows = bind(user, "EnumWindows", win.BOOL, self.window_callback, win.LPARAM)
         self.window_process = bind(user, "GetWindowThreadProcessId", win.DWORD, win.HWND, win.LPDWORD)
         self.get_window = bind(user, "GetWindow", win.HWND, win.HWND, win.UINT)
+        self.is_visible = bind(user, "IsWindowVisible", win.BOOL, win.HWND)
+        self.window_rect = bind(user, "GetWindowRect", win.BOOL, win.HWND, ctypes.POINTER(win.RECT))
         self.post_message = bind(user, "PostMessageW", win.BOOL, win.HWND, win.UINT, win.WPARAM, win.LPARAM)
 
     def process_ids(self):
@@ -100,14 +104,31 @@ class WindowsProcesses:
         def close_window(window, _):
             nonlocal requested
             pid = win.DWORD()
-            # Leave owned windows such as save prompts to the app's normal close flow.
-            if not self.get_window(window, GW_OWNER) and self.window_process(window, ctypes.byref(pid)):
-                if pid.value in matches and self.post_message(window, WM_CLOSE, 0, 0):
-                    requested = True
+            if not self.window_process(window, ctypes.byref(pid)) or pid.value not in matches:
+                return True
+            # Owned dialogs and hidden or zero-size helper windows can be needed during shutdown.
+            rect = win.RECT()
+            if (not self.get_window(window, GW_OWNER) and self.is_visible(window)
+                    and self.window_rect(window, ctypes.byref(rect))
+                    and rect.right > rect.left and rect.bottom > rect.top
+                    and self.post_message(window, WM_CLOSE, 0, 0)):
+                requested = True
             return True
 
         self.enum_windows(close_window, 0)
         return requested
+
+    def force_close(self, matches):
+        for pid, handle in matches.items():
+            if self.wait(handle, 0) == WAIT_OBJECT_0:
+                continue
+            # The caller keeps the original process handle open, so Windows cannot reuse its PID.
+            process = self.open_process(PROCESS_TERMINATE, False, pid)
+            if process:
+                try:
+                    self.terminate_process(process, 1)
+                finally:
+                    self.close_handle(process)
 
 
 @cache
@@ -130,13 +151,16 @@ def request_app_close(path):
         return bool(matches) and api.request_close(matches)
 
 
-def close_running_app(path, *, timeout=15):
-    """Request shutdown for every instance and wait before allowing installation."""
+def close_running_app(path, *, timeout=15, force=False):
+    """Close every matching process and wait before allowing installation."""
     api = windows_processes()
     with api.matching(path) as matches:
         if not matches:
             return True
-        api.request_close(matches)
+        if force:
+            api.force_close(matches)
+        else:
+            api.request_close(matches)
         deadline = monotonic() + timeout
         for handle in matches.values():
             remaining = max(0, int((deadline - monotonic()) * 1000))

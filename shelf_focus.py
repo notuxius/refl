@@ -1,4 +1,26 @@
-"""Keyboard focus movement for Relf controls."""
+"""Dialog modality and keyboard focus movement for Relf controls."""
+
+import sys
+
+
+def make_modal(dialog):
+    owner = dialog.master
+    previous_grab = dialog.tk.call("grab", "current", dialog)
+    dialog.grab_set()
+    # A Tk grab alone cannot block the native title bar on Windows.
+    disable_owner = sys.platform == "win32" and not owner.attributes("-disabled")
+    if disable_owner:
+        owner.attributes("-disabled", True)
+
+    def restore_owner(event):
+        if event.widget is not dialog:
+            return
+        if disable_owner and owner.winfo_exists():
+            owner.attributes("-disabled", False)
+        if previous_grab and dialog.tk.getboolean(dialog.tk.call("winfo", "exists", previous_grab)):
+            dialog.tk.call("grab", "set", previous_grab)
+
+    dialog.bind("<Destroy>", restore_owner, add="+")
 
 
 def tab_focus(widget, step):

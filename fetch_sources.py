@@ -33,6 +33,7 @@ from shelf_windows_iso import open_windows_iso
 
 WINDOWS_ISO_RESOLVER = "windows-11-english-x64"
 WINDOWS_ISO_PAGE = "https://www.microsoft.com/en-us/software-download/windows11"
+PORTABLE_ARCHIVES = {".zip", ".7z", ".rar"}
 CONFIG_SUFFIXES = {".ini", ".cfg", ".conf", ".config", ".toml"}
 NAMED_CONFIG_SUFFIXES = CONFIG_SUFFIXES | {".xml", ".json", ".yaml", ".yml", ".properties", ".prefs"}
 MAX_INSTALLER_VERSION_DOWNLOAD = 32 * 1024 * 1024

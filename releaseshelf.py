@@ -246,13 +246,13 @@ def target_for_job(job, targets, dest, app_folder=None, settings=None):
 
 
 def run_job(action, recipe, dest, target, on_progress=None, *, prepared=None, defer_download=False,
-            previous_versions=0, update_app_path=None):
+            previous_versions=0, update_app_path=None, install=False):
     root = recipe.cache_root(dest)
     if action == "verify":
         return verify(root, recipe, target)
     if action == "resume":
         return resume_publication(root, recipe, target, previous_versions=previous_versions,
-                                  update_app_path=update_app_path)
+                                  update_app_path=update_app_path, install=install)
     with fetch_lock(root) if action == "fetch" else nullcontext():
         state = read_state(root, "current.json")
         local = state["version"] if state else "-"
@@ -438,7 +438,7 @@ def prepare_fetch(job, dest, targets, *, cancel_event=None, retry_delays=(), on_
 
 def execute(action, job, dest, targets, on_progress=None, cancel_event=None, *,
             defer_download=False, retry_delays=(), on_retry=None, app_folder=None, targets_path=None,
-            previous_versions=0, update_app_path=None):
+            previous_versions=0, update_app_path=None, install=False):
     try:
         with cancel_scope(cancel_event):
             if isinstance(job, Result):
@@ -455,7 +455,7 @@ def execute(action, job, dest, targets, on_progress=None, cancel_event=None, *,
                                           defer_download=defer_download, on_retry=on_retry,
                                           previous_versions=previous_versions, update_app_path=update_app_path)
             return run_job(action, job, dest, target, on_progress, previous_versions=previous_versions,
-                           update_app_path=update_app_path)
+                           update_app_path=update_app_path, install=install)
     except JobCanceled:
         return Result("Canceled")
     except ERRORS as exc:

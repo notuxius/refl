@@ -11,6 +11,7 @@ from fetch_store import fetch_lock
 from recipe_editor import recipe_bytes
 from releaseshelf import ERRORS, read_jobs
 from shelf_checklist import LocalItem
+from shelf_focus import make_modal
 from shelf_i18n import tr
 from shelf_icons import make_icon, set_button_icon
 from shelf_message import error_detail
@@ -98,7 +99,7 @@ class CategoryDialog(tk.Toplevel):
         self.bind("<Escape>", lambda _: self.destroy())
         initial_geometry(self, 0, 0, parent=parent)
         style_titlebar(self, palette.is_dark)
-        self.grab_set()
+        make_modal(self)
         field.focus_set()
         field.selection_range(0, "end")
         show_window(self)

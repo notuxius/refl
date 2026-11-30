@@ -15,7 +15,7 @@ from fnmatch import fnmatchcase
 from functools import cache
 from pathlib import Path
 
-from fetch_sources import digest, filename, stage_release, windows_product_version
+from fetch_sources import PORTABLE_ARCHIVES, digest, filename, stage_release, windows_product_version
 from shelf_cancel import JobCanceled, cancel_scope, check_canceled, read_chunks
 from shelf_message import error_detail, message
 from shelf_running_app import app_is_running, request_app_close
@@ -745,23 +745,29 @@ def publish(root, recipe, state, output, archive, previous, previous_versions):
     else:
         state.pop("history", None)
     state.pop("app_update", None)
+    state.pop("manual_install", None)
     write_state(root / "current.json", state)
     (root / "pending.json").unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)
 class AppUpdate:
-    app: Path
+    app: Path | None
     package: Path
 
 
-def saved_app_update(state):
-    data = state.get("app_update")
+def saved_app_update(candidate, current):
+    data = candidate.get("app_update")
     if isinstance(data, dict):
         app, package = (data.get(key) for key in ("app", "package"))
         if all(isinstance(value, str) and "\x00" not in value and Path(value).is_absolute()
                for value in (app, package)) and Path(app).suffix.lower() == ".exe":
-            return AppUpdate(Path(app), Path(package))
+            app, package = Path(app), Path(package)
+            previous = Path((current or {}).get("published", {}).get("path", ""))
+            # Older builds staged separate installers for automatic installation.
+            if app not in (package, previous) and package.suffix.lower() not in PORTABLE_ARCHIVES:
+                app = None
+            return AppUpdate(app, package)
     return None
 
 
@@ -774,17 +780,27 @@ class Result:
     locked_path: Path | None = None
     app_update: AppUpdate | None = None
     waiting_for_close: bool = False
+    manual_install: bool = False
 
     @property
     def display_status(self):
+        if self.manual_install:
+            return self.status
         if self.waiting_for_close:
             return WAITING_FOR_CLOSE
         return FILES_IN_USE if self.locked_path is not None else self.status
 
+    def running_executable_blocks_publication(self):
+        app = self.app_update.app if self.app_update else None
+        if app is not None and app_is_running(app):
+            return True
+        locked = self.locked_path
+        return bool(locked and locked != app and locked.suffix.lower() == ".exe" and app_is_running(locked))
 
-def pending_result(pending, local, detail):
-    update = saved_app_update(pending)
-    waiting = update is not None and app_is_running(update.app)
+
+def pending_result(pending, current, detail):
+    update = saved_app_update(pending, current)
+    manual_install = pending.get("manual_install") is True
     locked = None
     lock = pending.get("publication_lock")
     if isinstance(lock, dict) and isinstance(lock.get("path"), str) and isinstance(lock.get("target"), str):
@@ -792,9 +808,29 @@ def pending_result(pending, local, detail):
         if path.is_absolute() and "\x00" not in lock["path"]:
             locked = path
             detail = message("Publication pending: {path}", path=lock["target"])
-    if waiting:
-        detail = message("Waiting for the app to close")
-    return Result("Pending", local, pending["version"], detail, locked, update, waiting)
+    result = Result("Pending", current["version"] if current else "-", pending["version"], detail,
+                    locked, update, manual_install=manual_install)
+    if manual_install:
+        result.detail = message("Use Install to apply the downloaded update.")
+    elif result.running_executable_blocks_publication():
+        result.waiting_for_close = True
+        result.detail = message("Waiting for the app to close")
+    return result
+
+
+def defer_app_install(root):
+    path = root / "pending.json"
+    if not path.is_file():
+        return None
+    with fetch_lock(root):
+        pending = read_state(root, path.name)
+        current = read_state(root, "current.json")
+        if not pending or not (saved_app_update(pending, current) or pending.get("publication_lock")):
+            return None
+        if pending.get("manual_install") is not True:
+            pending["manual_install"] = True
+            write_state(path, pending)
+        return pending_result(pending, current, "")
 
 
 def run_release(action, root, recipe, release, override, on_progress=None, *,
@@ -829,7 +865,7 @@ def run_release(action, root, recipe, release, override, on_progress=None, *,
         reason = issue or message("Recipe or release asset changed")
     if action == "check":
         if matches(pending, recipe, release):
-            return pending_result(pending, local, message("Publication pending: {path}", path=output.path))
+            return pending_result(pending, state, message("Publication pending: {path}", path=output.path))
         return Result("Repair needed" if same else "Update available", local, release.version, reason)
 
     candidate = None
@@ -850,17 +886,18 @@ def run_release(action, root, recipe, release, override, on_progress=None, *,
 
 
 def publish_release(root, recipe, candidate, output, archive, state, status, detail, previous_versions, *,
-                    update_app_path=None, request_close=False):
-    local = state["version"] if state else "-"
+                    update_app_path=None, request_close=False, install=False):
+    if update_app_path and candidate.get("manual_install") is True and not install:
+        return pending_result(candidate, state, detail)
     old_path = Path((state or {}).get("published", {}).get("path", ""))
-    update = saved_app_update(candidate)
+    update = saved_app_update(candidate, state)
     app = update_app_path(recipe, output.path, old_path) if update_app_path and (update or request_close) else None
     if update and (update.package != output.path or (update_app_path and update.app != app)):
         candidate.pop("app_update", None)
         update = None
     try:
-        if update and app_is_running(update.app):
-            return pending_result(candidate, local, detail)
+        if update and update.app is not None and app_is_running(update.app):
+            return pending_result(candidate, state, detail)
         if not update and request_close and app is not None and app.is_file():
             check_canceled()
             with cancel_scope(None):
@@ -868,7 +905,7 @@ def publish_release(root, recipe, candidate, output, archive, state, status, det
                     candidate["app_update"] = {"app": str(app), "package": str(output.path)}
                     candidate.pop("publication_lock", None)
                     write_state(root / "pending.json", candidate)
-                    return pending_result(candidate, local, detail)
+                    return pending_result(candidate, state, detail)
         publish(root, recipe, candidate, output, archive, state, previous_versions)
     except JobCanceled:
         if status == "Updated":
@@ -879,23 +916,23 @@ def publish_release(root, recipe, candidate, output, archive, state, status, det
         return downgrade_result(*exc.args, candidate["version"])
     except PublishPending as exc:
         prune_releases(root, recipe, output, state, candidate)
-        return pending_result(candidate, state["version"] if state else "-", error_detail(exc))
+        return pending_result(candidate, state, error_detail(exc))
     with cancel_scope(None):
         prune_releases(root, recipe, output, candidate, previous_versions=previous_versions)
-    if update and app is not None and not recipe.running_exe and app == old_path and output.path.suffix.lower() == ".exe":
+    if update and app is not None and app == old_path and output.path.suffix.lower() == ".exe":
         update = AppUpdate(output.path, output.path)
     return Result(status, candidate["version"], candidate["version"], detail,
                   app_update=update if app is not None else None)
 
 
-def resume_publication(root, recipe, override, *, previous_versions=0, update_app_path=None):
+def resume_publication(root, recipe, override, *, previous_versions=0, update_app_path=None, install=False):
     with fetch_lock(root):
         state = read_state(root, "current.json")
         pending = read_state(root, "pending.json")
         local = state["version"] if state else "-"
         if not pending:
             return Result("Latest" if state else "Unknown", local)
-        result = pending_result(pending, local, "Run Get updates to retry publication.")
+        result = pending_result(pending, state, "Run Get updates to retry publication.")
         if (result.waiting_for_close or (result.locked_path is not None and file_in_use(result.locked_path))
                 or (result.locked_path is None and result.app_update is None)):
             return result
@@ -914,7 +951,7 @@ def resume_publication(root, recipe, override, *, previous_versions=0, update_ap
         if issue := cache_issue(root, recipe, pending, archive, True):
             return Result("Repair needed", local, version, issue)
         return publish_release(root, recipe, pending, output, archive, state, "Cached", str(output.path),
-                               previous_versions, update_app_path=update_app_path)
+                               previous_versions, update_app_path=update_app_path, install=install)
 
 
 def verify(root, recipe, override):
@@ -922,12 +959,12 @@ def verify(root, recipe, override):
     pending = read_state(root, "pending.json")
     if not state:
         detail = message("Missing manifest: {path}", path=root / "current.json")
-        return pending_result(pending, "-", detail) if pending else Result("Repair needed", detail=detail)
+        return pending_result(pending, state, detail) if pending else Result("Repair needed", detail=detail)
     local = state["version"]
     if not recipe.matches_fingerprint(state.get("recipe")):
         return Result("Repair needed", local, detail="Recipe differs from the saved release")
-    if pending and saved_app_update(pending):
-        return pending_result(pending, local, "Publication pending. Run fetch to finish.")
+    if pending and saved_app_update(pending, state):
+        return pending_result(pending, state, "Publication pending. Run fetch to finish.")
     archive = filename(state.get("archive", recipe.archive))
     output = Output.for_release(root, recipe.versioned_members(local), archive, override, state, local)
     issue = output.issue(state, True)
@@ -936,5 +973,5 @@ def verify(root, recipe, override):
             return downgrade_result(*versions, local)
         return Result("Repair needed", local, detail=issue)
     if pending:
-        return pending_result(pending, local, "Publication pending. Run fetch to finish.")
+        return pending_result(pending, state, "Publication pending. Run fetch to finish.")
     return Result("Verified", local, detail=message("SHA-256 verified: {path}", path=output.path))

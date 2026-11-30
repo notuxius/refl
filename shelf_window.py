@@ -20,9 +20,10 @@ from urllib.parse import urlsplit
 
 from checklist_window import ChecklistWindow
 from companion_buttons import install_and_restore
-from fetch_sources import Recipe
+from fetch_sources import PORTABLE_ARCHIVES, Recipe
 from fetch_store import (DOWNGRADE_SKIPPED, FILES_IN_USE, WAITING_FOR_CLOSE, Result, apply_published_settings,
-                         file_in_use, is_folder_target, pending_result, read_state, target_for_version)
+                         defer_app_install, file_in_use, is_folder_target, pending_result, read_state,
+                         target_for_version)
 from recipe_editor import ACTIONS, ACTION_ICONS, RecipeEditor, save_recipe
 from releaseshelf import (DEFAULT_PREVIOUS_VERSIONS, ERRORS, GITHUB_PAUSED, MAX_PARALLEL_ITEMS,
                           UPDATE_RETRY_DELAYS, ChecklistLoadError,
@@ -36,13 +37,14 @@ from shelf_categories import MOVE, RENAME, CategoryDialog, change_category
 from shelf_checklist import Checklist, ChecklistHistory, LocalItem, catalog_item, run_checklist_step
 from shelf_checkboxes import checkbox_image, header_image
 from shelf_delete import DELETE, FOLDER, delete_item, deletion_plan
+from shelf_focus import make_modal
 from shelf_icons import category_icon, make_icon, set_button_icon
 from shelf_i18n import set_language, tr
 from shelf_menu import AppMenu, DropdownMenu
 from shelf_message import error_detail, message
 from shelf_options import OptionsWindow, read_language
 from shelf_paint import keep_view_visible, show_window, stage_window
-from shelf_portable_install import PORTABLE_ARCHIVES, install_portable_item, installed_launcher, portable_folder
+from shelf_portable_install import install_portable_item, installed_launcher, portable_folder
 from shelf_progress import DownloadProgress
 from shelf_running_app import app_is_running, close_running_app
 from shelf_scroll import grid_horizontal_scrollbar, grid_scrollable
@@ -84,6 +86,42 @@ RELF_UPDATE_BUSY_RETRY_MS = 60 * 1000
 
 
 DELETE_ICONS = {DELETE: "close", FOLDER: "folder_x"}
+
+
+def confirm_force_close(parent, palette, name):
+    dialog = tk.Toplevel(parent, background=palette.canvas)
+    stage_window(dialog)
+    dialog.transient(parent)
+    dialog.title(tr("Close"))
+    dialog.resizable(False, False)
+    body = ttk.Frame(dialog, padding=16)
+    body.pack(fill="both", expand=True)
+    detail = tr("{name} is still running. Force it to close? Unsaved changes may be lost.", name=name)
+    ttk.Label(body, text=detail, wraplength=420, justify="left").pack(anchor="w")
+    actions = ttk.Frame(body)
+    actions.pack(anchor="e", pady=(12, 0))
+    confirmed = False
+
+    def accept():
+        nonlocal confirmed
+        confirmed = True
+        dialog.destroy()
+
+    no = ttk.Button(actions, text=tr("No"), width=8, command=dialog.destroy)
+    no.pack(side="left")
+    yes = ttk.Button(actions, text=tr("Yes"), width=8, style="Primary.TButton", command=accept)
+    yes.pack(side="left", padx=(8, 0))
+    no.bind("<Return>", lambda _: no.invoke())
+    yes.bind("<Return>", lambda _: yes.invoke())
+    dialog.bind("<Escape>", lambda _: dialog.destroy())
+    initial_geometry(dialog, 0, 0, parent=parent)
+    make_modal(dialog)
+    no.focus_set()
+    show_window(dialog)
+    # Revealing the dialog can replace its native window frame.
+    style_titlebar(dialog, palette.is_dark, palette=palette)
+    parent.wait_window(dialog)
+    return confirmed
 
 
 def deletion_dialog(parent, palette, mode, name, detail, paths=(), *, blocked=False):
@@ -133,7 +171,7 @@ def deletion_dialog(parent, palette, mode, name, detail, paths=(), *, blocked=Fa
     dialog.bind("<Escape>", lambda _: dialog.destroy())
     initial_geometry(dialog, 0, 0, parent=parent)
     style_titlebar(dialog, palette.is_dark)
-    dialog.grab_set()
+    make_modal(dialog)
     cancel.focus_set()
     show_window(dialog)
     parent.wait_window(dialog)
@@ -183,7 +221,7 @@ class RelfUpdateDialog(tk.Toplevel):
         self.bind("<Escape>", lambda _: self.destroy())
         initial_geometry(self, 0, 0, parent=parent)
         style_titlebar(self, palette.is_dark)
-        self.grab_set()
+        make_modal(self)
         close.focus_set()
         show_window(self)
 
@@ -220,47 +258,43 @@ def initial_result(job, dest, checklist_history):
         return Result("Error", detail=error_detail(exc))
     local = current["version"] if current else "-"
     if pending:
-        return pending_result(pending, local, "Run Get updates to retry publication.")
+        return pending_result(pending, current, "Run Get updates to retry publication.")
     return Result("Unknown", local)
 
 
 def update_app_path(job, package, previous):
     suffix = package.suffix.lower()
-    if suffix not in INSTALLABLE_SUFFIXES:
-        return None
-    if job.running_exe:
-        return job.running_exe
     if suffix in PORTABLE_ARCHIVES:
+        if job.running_exe:
+            return job.running_exe
         with suppress(*ERRORS):
             return installed_launcher(job.name or job.id, job.id_keys())
     if suffix == ".exe":
+        if job.running_exe:
+            if job.running_exe == package or (job.running_exe == previous and previous.parent == package.parent):
+                return job.running_exe
+            return None
         if previous.is_absolute() and previous.parent == package.parent and previous.suffix.lower() == ".exe":
             return previous
         return package
     return None
 
 
-def install_downloaded_update(job, recipe_path, dest, update, choose_launcher):
+def install_downloaded_update(job, dest, update, choose_launcher):
     app, package = update.app, update.package
     if app_is_running(app):
         raise ValueError(message("{name} is still running. Exit it and try Install again.", name=job.name or job.id))
     if package != app:
-        if package.suffix.lower() in PORTABLE_ARCHIVES:
-            app = install_portable_item(job, package, dest, choose_launcher)
-            if app is None:
-                return False
-        else:
-            restore = job.companions.after_install
-            code = install_and_restore(package, job, recipe_path, dest, restore and job.has_portable_settings(),
-                                       restore_companions=restore)
-            if code in (1641, 3010):
-                raise ValueError(message("Restart Windows to finish installing {name}.", name=job.name or job.id))
+        app = install_portable_item(job, package, dest, choose_launcher)
+        if app is None:
+            return False
     if not app_is_running(app):
         os.startfile(app, cwd=app.parent)
     return True
 
 
-def run_batch(events, action, items, dest, targets_path, *, retry_delays=(), app_folder=None, previous_versions=0):
+def run_batch(events, action, items, dest, targets_path, *, retry_delays=(), app_folder=None, previous_versions=0,
+              install=False):
     storage = {"app_folder": app_folder, "targets_path": targets_path, "previous_versions": previous_versions}
     install_lock = Lock()
 
@@ -278,7 +312,7 @@ def run_batch(events, action, items, dest, targets_path, *, retry_delays=(), app
         events.put(("started", key, "check" if action == "fetch" else action, index))
         if action != "fetch":
             result = execute(action, job, dest, targets, cancel_event=cancel_event,
-                             update_app_path=update_app_path if action == "resume" else None, **storage)
+                             update_app_path=update_app_path if action == "resume" else None, install=install, **storage)
         else:
             def retry():
                 events.put(("retry", key))
@@ -286,16 +320,17 @@ def run_batch(events, action, items, dest, targets_path, *, retry_delays=(), app
             def progress(received, total):
                 events.put(("progress", key, received, total))
 
+            update_path = None if install else update_app_path
             result = prepare_fetch(job, dest, targets, cancel_event=cancel_event, retry_delays=retry_delays,
-                                   on_retry=retry, update_app_path=update_app_path, **storage)
+                                   on_retry=retry, update_app_path=update_path, **storage)
             if not isinstance(result, Result):
                 events.put(("prepared", key))
                 result = result.run(on_progress=progress, cancel_event=cancel_event, on_retry=retry,
-                                    update_app_path=update_app_path)
+                                    update_app_path=update_path)
         if result.app_update and result.status in ("Updated", "Cached"):
             try:
                 with install_lock:
-                    if not install_downloaded_update(job, Path(key), dest, result.app_update, choose_launcher):
+                    if not install_downloaded_update(job, dest, result.app_update, choose_launcher):
                         result = Result("Cached", result.local, result.available, message("Canceled"))
             except ERRORS as exc:
                 result = Result("Error", result.local, result.available, error_detail(exc))
@@ -355,6 +390,7 @@ class ShelfWindow:
         self.busy = False
         self.requested_action = self.bulk_action = None
         self.install_key = None
+        self.closing_key = None
         self.installing = set()
         self.cancel_events = {}
         self.active_items = {}
@@ -592,6 +628,7 @@ class ShelfWindow:
         self.sidebar_body.bind("<Configure>", self.fit_category_rows)
 
         self.sidebar_hint = ttk.Label(self.root, style="SidebarHint.TLabel")
+        self.sidebar_hint_timer = None
         self.sidebar_labels = {button: (VIEWS[name], self.nav_counts[name]) for name, button in self.nav_buttons.items()}
         self.sidebar_labels[self.categories_button] = ("Categories", self.categories_arrow)
         self.sidebar_labels[self.options_button] = ("Options", None)
@@ -602,8 +639,8 @@ class ShelfWindow:
         for button in (self.sidebar_toggle, *self.sidebar_labels):
             for event in ("<Enter>", "<FocusIn>"):
                 button.bind(event, self.show_sidebar_hint, add="+")
-            for event in ("<Leave>", "<FocusOut>"):
-                button.bind(event, lambda _: self.sidebar_hint.place_forget(), add="+")
+            for event in ("<Leave>", "<FocusOut>", "<Unmap>"):
+                button.bind(event, self.hide_sidebar_hint, add="+")
 
     def sync_categories_button(self):
         selected = self.categories_expanded if self.sidebar_compact else self.view.get() in self.category_groups
@@ -650,12 +687,30 @@ class ShelfWindow:
             button.configure(text=caption)
 
     def show_sidebar_hint(self, event):
+        self.hide_sidebar_hint()
         button = event.widget
         full = button["text"] if button is self.sidebar_toggle else tr(self.sidebar_labels[button][0])
         if button is self.sidebar_toggle or self.sidebar_compact or button["text"] != full:
+            if event.type == tk.EventType.Enter and not self.track_sidebar_hint_hover(button):
+                return
             self.sidebar_hint.configure(text=full)
             self.sidebar_hint.place(in_=button, relx=1, x=8, rely=0.5, anchor="w")
             self.sidebar_hint.lift()
+
+    def track_sidebar_hint_hover(self, button):
+        self.sidebar_hint_timer = None
+        target = button.winfo_containing(*button.winfo_pointerxy())
+        if target is not button and getattr(target, "master", None) is not button:
+            self.hide_sidebar_hint()
+            return False
+        self.sidebar_hint_timer = self.root.after(250, self.track_sidebar_hint_hover, button)
+        return True
+
+    def hide_sidebar_hint(self, _event=None):
+        if self.sidebar_hint_timer is not None:
+            self.root.after_cancel(self.sidebar_hint_timer)
+            self.sidebar_hint_timer = None
+        self.sidebar_hint.place_forget()
 
     def start_sidebar_drag(self, event):
         self.sidebar_drag_offset = self.panes.sash_coord(0)[0] - event.x_root
@@ -699,7 +754,7 @@ class ShelfWindow:
     def apply_sidebar_layout(self):
         compact = self.sidebar_compact
         self.position_sidebar_toggle()
-        self.sidebar_hint.place_forget()
+        self.hide_sidebar_hint()
         for button in self.sidebar_labels:
             button.configure(compound="image" if compact else "left",
                              style="Compact.Nav.TButton" if compact else "Nav.TButton")
@@ -1044,6 +1099,7 @@ class ShelfWindow:
             self.app_menu.add_action(label, lambda a=action: self.item_command(a), icon=ACTION_ICONS[action])
         self.app_menu.add_action("Disable updates", self.toggle_updates, icon="pause_circle")
         self.app_menu.add_separator()
+        self.app_menu.add_action("Close", self.close_item, icon="close")
         self.app_menu.add_action("Install", self.install_item, icon="download")
         self.app_menu.add_action("Open app folder", self.open_app_folder, icon="folder_open")
         self.app_menu.add_action(MOVE, self.edit_category, icon="tag")
@@ -1349,6 +1405,16 @@ class ShelfWindow:
             self.relf_update_button.grid()
         self.controls()
 
+    def finish_relf_check_with_dialog(self, *, detail="", ready=False):
+        if self.root.tk.call("grab", "current", self.root):
+            self.relf_update_timer = self.root.after(
+                100, lambda: self.finish_relf_check_with_dialog(detail=detail, ready=ready))
+            return
+        self.relf_update_timer = None
+        if not self.busy:
+            self.show_relf_check_result(detail=detail, ready=ready)
+        self.finish_relf_checking()
+
     def open_relf_install_dialog(self):
         if self.busy or self.relf_checking or self.relf_dialog is not None or self.relf_pending is None:
             return
@@ -1375,7 +1441,7 @@ class ShelfWindow:
                 return
             if self.relf_check_manual and not self.busy:
                 self.set_status(warning.template, **warning.params)
-                self.show_relf_check_result(ready=self.relf_pending is not None)
+                return self.finish_relf_check_with_dialog(ready=self.relf_pending is not None)
             self.finish_relf_checking()
             return
         version, update = latest
@@ -1391,7 +1457,7 @@ class ShelfWindow:
         self.clear_relf_update()
         if self.relf_check_manual and not self.busy:
             self.set_status("Relf is up to date.")
-            self.show_relf_check_result()
+            return self.finish_relf_check_with_dialog()
         self.finish_relf_checking()
 
     def stage_relf_release(self, executable, update):
@@ -1454,7 +1520,7 @@ class ShelfWindow:
             else:
                 self.set_status("")
         if review:
-            self.show_relf_check_result(detail=detail, ready=stage is not None)
+            return self.finish_relf_check_with_dialog(detail=detail, ready=stage is not None)
         self.finish_relf_checking()
 
     def install_relf_update(self):
@@ -1495,6 +1561,9 @@ class ShelfWindow:
         if self.theme_timer is not None:
             self.root.after_cancel(self.theme_timer)
             self.theme_timer = None
+        if self.sidebar_hint_timer is not None:
+            self.root.after_cancel(self.sidebar_hint_timer)
+            self.sidebar_hint_timer = None
         if self.icon_timer is not None:
             self.root.after_cancel(self.icon_timer)
             self.icon_timer = None
@@ -1567,7 +1636,7 @@ class ShelfWindow:
             widget.configure(text=tr(label))
         self.update_search_hint()
         self.sidebar_toggle.configure(text=tr("Expand sidebar" if self.sidebar_compact else "Collapse sidebar"))
-        self.sidebar_hint.place_forget()
+        self.hide_sidebar_hint()
         for menu in (self.app_menu, self.category_menu, self.column_menu, self.more_menu):
             menu.refresh_labels()
         # ttk measures button widths in units of the styled font's zero digit.
@@ -1842,18 +1911,17 @@ class ShelfWindow:
             button.configure(text=tr("Cancel" if cancel else label),
                              state="normal" if cancel or (can_start and (action == "verify" or not disabled)) else "disabled")
             self.app_menu.set_action_icon(button, "cancel" if cancel else ACTION_ICONS[action], self.palette)
-        can_open = not self.busy and isinstance(self.jobs[key], (Recipe, LocalItem))
+        can_open = not self.busy and isinstance(job, (Recipe, LocalItem))
+        if check_running:
+            self.app_menu_close_path = self.running_app_path(job) if can_open else None
+        self.app_menu.buttons["Close"].configure(
+            text=tr("Closing…" if self.closing_key == key else "Close"),
+            state="normal" if can_open and self.app_menu_close_path else "disabled")
         install = self.app_menu.buttons["Install"]
         cancel_install = cancel_action == "install"
-        can_install = can_open and key not in self.installing and self.can_install(job)
-        if check_running:
-            self.app_menu_close_path = self.running_app_path(job) if can_install else None
-        label = "Install"
-        if cancel_install:
-            label = "Cancel"
-        elif can_install and self.app_menu_close_path:
-            label = "Close and Install"
-        install.configure(text=tr(label), state="normal" if cancel_install or can_install else "disabled")
+        can_install = can_open and not self.app_menu_close_path and key not in self.installing and self.can_install(job)
+        install.configure(text=tr("Cancel" if cancel_install else "Install"),
+                          state="normal" if cancel_install or can_install else "disabled")
         self.app_menu.set_action_icon(install, "cancel" if cancel_install else "download", self.palette)
         self.app_menu.buttons["Open app folder"].state(["!disabled" if can_open else "disabled"])
         self.app_menu.buttons[MOVE].state(["!disabled" if can_open else "disabled"])
@@ -2008,57 +2076,68 @@ class ShelfWindow:
             return
         if key not in self.jobs or key in self.installing:
             return
-        path = self.app_menu_close_path
-        job = self.jobs[key]
-        if self.results[key].app_update and self.results[key].status == "Pending":
-            self.schedule_pending_updates()
+        if self.running_app_path(self.jobs[key]) is not None:
+            self.set_status("{name} is still running. Exit it and try Install again.", name=self.name(key))
             return
-        if path is None:
-            self.open_installer(key, fetch_missing=True)
-            return
-        if isinstance(job, Recipe) and not self.results[key].locked_path:
-            with suppress(*ERRORS):
-                package = self.installer_path(job)
-                if (package is None or not package.exists()) and not updates_disabled(job):
-                    self.open_installer(key, fetch_missing=True)
-                    return
+        self.open_installer(key, fetch_missing=True)
 
+    def close_item(self):
+        key, path = self.app_menu_key, self.app_menu_close_path
+        if self.busy or key not in self.jobs or path is None:
+            return
+        job = self.jobs[key]
         finished = Queue()
         name = self.name(key)
 
-        def close_app():
+        def close_app(force):
+            deferred = None
             try:
-                closed = close_running_app(path)
+                if not force and isinstance(job, Recipe):
+                    deferred = defer_app_install(job.cache_root(self.dest))
+                closed = close_running_app(path, force=force)
             except ERRORS as exc:
-                error = error_detail(exc)
+                finished.put((False, error_detail(exc), deferred))
             else:
-                error = None if closed else message("{name} is still running. Exit it and try Install again.", name=name)
-            finished.put(error)
+                finished.put((closed, None, deferred))
 
-        def finish_close():
+        def finish_close(force):
             try:
-                error = finished.get_nowait()
+                closed, error, deferred = finished.get_nowait()
             except Empty:
-                self.root.after(100, finish_close)
+                self.root.after(100, finish_close, force)
+                return
+            if deferred is not None:
+                self.results[key] = deferred
+                self.paint(key)
+                self.refresh_view(select_first=False)
+            if not closed and error is None and not force and confirm_force_close(self.root, self.palette, name):
+                Thread(target=close_app, args=(True,)).start()
+                self.root.after(100, finish_close, True)
                 return
             self.busy = False
-            if error is None:
-                self.open_installer(key, fetch_missing=True)
+            self.closing_key = None
+            if self.app_menu_key == key:
+                self.app_menu_close_path = None if closed else path
+            if closed:
+                self.set_status("Closed {name}.", name=name)
             else:
-                self.set_status("{error}", error=error)
+                self.set_status("{error}", error=error or message("{name} is still running.", name=name))
             self.controls()
 
         self.busy = True
+        self.closing_key = key
         self.download_progress.update_progress(None, None)
         self.controls()
         self.set_status("Closing {name}.", name=name)
-        Thread(target=close_app).start()
-        self.root.after(100, finish_close)
+        Thread(target=close_app, args=(False,)).start()
+        self.root.after(100, finish_close, False)
 
     def open_installer(self, key, *, fetch_missing=False):
         job = self.jobs[key]
+        result = self.results[key]
         try:
-            if fetch_missing and self.results[key].locked_path is not None and not updates_disabled(job):
+            if (fetch_missing and result.status == "Pending" and (result.locked_path or result.app_update)
+                    and not updates_disabled(job)):
                 self.start("resume", key=key, install=True)
                 return
             path = self.installer_path(job)
@@ -2125,9 +2204,9 @@ class ShelfWindow:
         dialog.bind("<Return>", lambda _: confirm())
         initial_geometry(dialog, 0, 0, parent=self.root)
         style_titlebar(dialog, self.palette.is_dark)
-        show_window(dialog)
-        dialog.grab_set()
+        make_modal(dialog)
         choice.focus_set()
+        show_window(dialog)
         self.root.wait_window(dialog)
         return selected
 
@@ -2215,7 +2294,8 @@ class ShelfWindow:
             if not folder or not folder.is_dir():
                 self.set_status("Use Get updates to publish the app first.")
                 return
-            os.startfile(folder)
+            # Explorer can reuse a window without selecting the folder's tab.
+            os.startfile(folder, "opennewwindow")
         except ERRORS as exc:
             self.set_status("{error}", error=error_detail(exc))
 
@@ -2335,7 +2415,7 @@ class ShelfWindow:
 
     def schedule_pending_updates(self):
         if self.publication_timer is None and any(
-                (result.locked_path or result.app_update) and result.status == "Pending"
+                (result.locked_path or result.app_update) and result.status == "Pending" and not result.manual_install
                 and not updates_disabled(self.jobs[key])
                 for key, result in self.results.items()):
             self.publication_timer = self.root.after(PUBLICATION_RETRY_MS, self.check_pending_updates)
@@ -2346,7 +2426,7 @@ class ShelfWindow:
             self.schedule_pending_updates()
             return
         waiting = {key: result for key, result in self.results.items()
-                   if (result.locked_path or result.app_update) and result.status == "Pending"
+                   if (result.locked_path or result.app_update) and result.status == "Pending" and not result.manual_install
                    and not updates_disabled(self.jobs[key])}
         if not waiting:
             return
@@ -2357,7 +2437,7 @@ class ShelfWindow:
             unlocked = []
             for key, result in waiting.items():
                 try:
-                    closing = bool(result.app_update and app_is_running(result.app_update.app))
+                    closing = result.running_executable_blocks_publication()
                     if not closing and (result.locked_path is None or not file_in_use(result.locked_path)):
                         unlocked.append(key)
                     elif closing != result.waiting_for_close:
@@ -2691,7 +2771,7 @@ class ShelfWindow:
             delays = UPDATE_RETRY_DELAYS if self.bulk_action == "fetch" else ()
             Thread(target=run_batch, args=(self.events, action, items, self.dest, self.targets),
                    kwargs={"retry_delays": delays, "app_folder": self.app_root,
-                           "previous_versions": self.previous_versions}).start()
+                           "previous_versions": self.previous_versions, "install": install}).start()
         label = ALL_ACTIONS[self.bulk_action] if self.bulk_action else ACTIONS["fetch" if action == "resume" else action]
         if install:
             label = "Install"

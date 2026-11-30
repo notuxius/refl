@@ -28,6 +28,7 @@ from fetch_sources import Recipe, copy_with_progress, open_url, windows_product_
 from fetch_store import DOWNGRADE_SKIPPED, Result, digest, version_is_newer, write_state
 from releaseshelf import batch_map, default_destination, execute, prepare_fetch
 from shelf_cancel import cancel_scope, publisher_items
+from shelf_running_app import WM_CLOSE, WindowsProcesses
 from shelf_theme import preference_path
 
 
@@ -125,6 +126,32 @@ class Publisher(SimpleHTTPRequestHandler):
 
 
 class RelfTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows window messages")
+    def test_close_request_ignores_dialogs_and_helper_windows(self):
+        api = WindowsProcesses()
+
+        def enumerate_windows(callback, _):
+            for window in range(1, 7):
+                callback(window, 0)
+            return True
+
+        def window_process(window, pid):
+            pid._obj.value = 20 if window == 6 else 10
+            return 1
+
+        def window_rect(window, rect):
+            rect._obj.right = rect._obj.bottom = 0 if window == 4 else 200
+            return window != 5
+
+        with (patch.object(api, "enum_windows", enumerate_windows),
+              patch.object(api, "window_process", window_process),
+              patch.object(api, "get_window", side_effect=lambda window, _: 1 if window == 2 else None),
+              patch.object(api, "is_visible", side_effect=lambda window: window != 3),
+              patch.object(api, "window_rect", window_rect),
+              patch.object(api, "post_message", return_value=True) as post):
+            self.assertTrue(api.request_close({10: None}))
+            post.assert_called_once_with(1, WM_CLOSE, 0, 0)
+
     def test_renamed_storage_preserves_existing_folders(self):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)
@@ -1446,7 +1473,7 @@ class RelfTest(unittest.TestCase):
                 with zipfile.ZipFile(self.archive, "w") as package:
                     for name in self.recipe["extract"]:
                         package.writestr(name, "updated")
-                self.assertIn("Files in use", self.cli("fetch", expected_code=2))
+                self.assertIn("Waiting for the app to close", self.cli("fetch", expected_code=2))
                 self.assertEqual((live.parent / "help.txt").read_text(), "help")
                 self.assertFalse((self.job / ".previous-app").exists())
             finally:

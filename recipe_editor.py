@@ -11,6 +11,7 @@ from companion_buttons import add_companion_buttons
 from fetch_sources import Recipe, WINDOWS_ISO_PAGE, WINDOWS_ISO_RESOLVER
 from fetch_store import fetch_lock
 from releaseshelf import ERRORS
+from shelf_focus import make_modal
 from shelf_icons import make_icon
 from shelf_checklist import catalog_item, read_catalog_item
 from shelf_i18n import tr
@@ -270,7 +271,7 @@ class RecipeEditor(tk.Toplevel):
         self.apply_theme(palette)
         width, height = (720, 560) if path is not None else (0, 0)
         initial_geometry(self, width, height, parent=parent)
-        self.grab_set()
+        make_modal(self)
         first.focus_set()
 
     def add_tab(self, area, label, icon):

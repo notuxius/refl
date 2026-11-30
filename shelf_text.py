@@ -60,28 +60,34 @@ class FullTextTooltip:
     def motion(self, event):
         self.hide()
         if not event.state & 0x700:  # No tooltip while dragging.
-            self.pending = self.widget.after(500, self.show, event.x, event.y)
+            self.pending = self.widget.after(500, self.show)
 
-    def show(self, x, y):
+    def show(self):
         self.pending = None
-        text = self.text_at(x, y)
+        widget = self.widget
+        # A modal dialog can intercept the widget's Leave event.
+        x, y = widget.winfo_pointerxy()
+        if widget.winfo_containing(x, y) is not widget:
+            self.hide()
+            return
+        text = self.text_at(x - widget.winfo_rootx(), y - widget.winfo_rooty())
         if not text:
             self.hide()
             return
-        root = self.widget.winfo_toplevel()
+        root = widget.winfo_toplevel()
         if self.label is None:
             self.label = ttk.Label(root, style="SidebarHint.TLabel", justify="left")
         label = self.label
         label.configure(text=text, wraplength=max(1, min(560, root.winfo_width() - 20)))
-        left = self.widget.winfo_rootx() - root.winfo_rootx() + x
-        top = self.widget.winfo_rooty() - root.winfo_rooty() + y
+        left = x - root.winfo_rootx()
+        top = y - root.winfo_rooty()
         left = max(0, min(left, root.winfo_width() - label.winfo_reqwidth()))
         height = label.winfo_reqheight()
         top = top + 18 if top + 18 + height <= root.winfo_height() else max(0, top - height - 4)
         label.place(x=left, y=top)
         label.lift()
         # A status update or column resize can change the text under a stationary pointer.
-        self.pending = self.widget.after(250, self.show, x, y)
+        self.pending = widget.after(250, self.show)
 
 
 def label_tooltip(label, original):

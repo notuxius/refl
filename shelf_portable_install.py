@@ -15,7 +15,6 @@ from shelf_message import message
 from shelf_shortcuts import shortcut_path, write_shortcut
 
 
-PORTABLE_ARCHIVES = {".zip", ".7z", ".rar"}
 MANIFEST = ".relf-portable.json"
 
 

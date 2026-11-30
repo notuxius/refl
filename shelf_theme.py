@@ -152,13 +152,18 @@ def system_mode():
     return "Light"
 
 
-def style_titlebar(root, dark):
+def style_titlebar(root, dark, *, palette=None):
     if os.name == "nt":
         # Tk's wm frame is the native top-level HWND once the window is mapped.
-        hwnd = int(root.tk.call("wm", "frame", root._w), 0)
+        hwnd = wintypes.HWND(int(root.tk.call("wm", "frame", root._w), 0))
+        set_attribute = ctypes.windll.dwmapi.DwmSetWindowAttribute
         value = ctypes.c_int(dark)
-        ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 20,
-                                                   ctypes.byref(value), ctypes.sizeof(value))
+        set_attribute(hwnd, 20, ctypes.byref(value), ctypes.sizeof(value))
+        if palette is not None:
+            # Windows 11 accepts explicit caption and text colors, even when its theme differs.
+            for attribute, color in ((35, palette.surface), (36, palette.text)):
+                value = wintypes.COLORREF(int.from_bytes(bytes.fromhex(color[1:]), "little"))
+                set_attribute(hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value))
 
 
 def work_area(window, *, bounds=None):

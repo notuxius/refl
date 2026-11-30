@@ -6,6 +6,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from releaseshelf import (app_folder_preference_path, load_targets, previous_versions_preference_path,
                           read_destination, validate_app_folder)
+from shelf_focus import make_modal
 from shelf_i18n import LANGUAGES, tr
 from shelf_icons import make_icon
 from shelf_language_menu import LanguageMenu
@@ -148,7 +149,7 @@ class OptionsWindow(tk.Toplevel):
         self.apply_language(language)
         self.apply_theme(palette)
         self.fit_controls()
-        self.grab_set()
+        make_modal(self)
         self.mode_buttons[mode.get()].focus_set()
 
     def fit_controls(self):

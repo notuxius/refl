@@ -12,6 +12,7 @@ from recipe_editor import TAB_PADDING, recipe_bytes, save_recipe, text_field
 from releaseshelf import ERRORS
 from shelf_checkboxes import checkbox_image, header_image
 from shelf_checklist import Checklist, SetupStep, catalog_item, run_checklist_step
+from shelf_focus import make_modal
 from shelf_i18n import tr
 from shelf_message import error_detail
 from shelf_paint import stage_window
@@ -134,7 +135,7 @@ class ChecklistWindow(tk.Toplevel):
         self.bind("<Map>", lambda e: style_titlebar(self, self.palette.is_dark) if e.widget is self else None)
         self.apply_theme(palette)
         initial_geometry(self, 730, 540, parent=parent)
-        self.grab_set()
+        make_modal(self)
         first.focus_set()
 
     def store_step(self):
