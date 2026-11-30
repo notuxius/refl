@@ -115,7 +115,7 @@ class DesktopTest(unittest.TestCase):
             tabs.select(next(tab for tab in tabs.tabs() if tabs.tab(tab, "text") == tr(tab_name)))
         return editor
 
-    def right_click_app(self, key, *, cancel_for=None, close_label="Close"):
+    def right_click_app(self, key, *, cancel_for=None, close_available=False):
         self.root.deiconify()
         self.root.update()
         tree = self.ui.tree
@@ -125,9 +125,12 @@ class DesktopTest(unittest.TestCase):
         menu = self.ui.app_menu
         self.assertTrue(menu.winfo_viewable())
         toggle = "Enable updates" if getattr(self.ui.jobs[key], "updates_disabled", False) else "Disable updates"
-        labels = ("Get updates", "Verify files", toggle,
-                  close_label, "Install", "Open app folder", MOVE, "Edit item", DELETE, FOLDER)
-        self.assertEqual([button.cget("text") for button in menu.buttons.values()],
+        labels = ("Get updates", "Verify files", toggle)
+        if close_available:
+            labels += ("Close",)
+        labels += ("Install", "Open app folder", MOVE, "Edit item", DELETE, FOLDER)
+        self.assertEqual([button.cget("text") for button in menu.panel.pack_slaves()
+                          if isinstance(button, ttk.Button) and button.winfo_viewable()],
                          [tr("Cancel" if label == cancel_for else label) for label in labels])
         return menu
 
@@ -416,7 +419,7 @@ class DesktopTest(unittest.TestCase):
             download.assert_called_once()
             launch.assert_not_called()
 
-    def test_close_shows_progress_and_leaves_install_as_a_separate_action(self):
+    def test_close_shows_status_and_leaves_install_as_a_separate_action(self):
         key = self.keys[1]
         recipe = self.ui.jobs[key]
         cache = recipe.cache_root(self.dest)
@@ -436,13 +439,13 @@ class DesktopTest(unittest.TestCase):
               patch("shelf_window.close_running_app", side_effect=wait_for_exit) as close,
               patch("shelf_window.confirm_force_close") as confirm,
               patch("shelf_window.os.startfile", create=True) as launch):
-            menu = self.right_click_app(key)
+            menu = self.right_click_app(key, close_available=True)
             self.assertTrue(menu.buttons["Install"].instate(["disabled"]))
             menu.buttons["Close"].invoke()
             try:
                 self.wait_for(closing.is_set)
-                menu = self.right_click_app(key, close_label="Closing…")
-                self.assertTrue(menu.buttons["Close"].instate(["disabled"]))
+                self.assertIn("Closing ", self.ui.status.get())
+                menu = self.right_click_app(key)
                 self.assertTrue(menu.buttons["Install"].instate(["disabled"]))
                 menu.dismiss()
                 running.assert_called_once_with(package)
@@ -456,7 +459,6 @@ class DesktopTest(unittest.TestCase):
             launch.assert_not_called()
             self.assertIn("Closed ", self.ui.status.get())
             menu = self.right_click_app(key)
-            self.assertTrue(menu.buttons["Close"].instate(["disabled"]))
             menu.buttons["Install"].invoke()
             launch.assert_called_once_with(package, cwd=package.parent)
 
@@ -476,7 +478,7 @@ class DesktopTest(unittest.TestCase):
               patch("shelf_window.close_running_app", return_value=False) as close,
               patch("shelf_window.confirm_force_close", return_value=False),
               patch("shelf_window.os.startfile", create=True) as launch):
-            self.click(self.right_click_app(str(path)).buttons["Close"])
+            self.click(self.right_click_app(str(path), close_available=True).buttons["Close"])
             running.assert_called_once_with(app)
             close.assert_called_once_with(app, force=False)
             launch.assert_not_called()
@@ -503,7 +505,7 @@ class DesktopTest(unittest.TestCase):
                   patch("fetch_sources.read_page") as publisher,
                   patch("shelf_window.os.startfile", create=True) as launch):
                 launch.side_effect = lambda *args, **kwargs: self.assertEqual(live.read_bytes(), b"fixture")
-                self.click(self.right_click_app(key).buttons["Close"])
+                self.click(self.right_click_app(key, close_available=True).buttons["Close"])
                 self.assertEqual(live.read_bytes(), b"old")
                 self.assertTrue(self.ui.results[key].manual_install)
                 launch.assert_not_called()
@@ -553,14 +555,14 @@ class DesktopTest(unittest.TestCase):
               patch("shelf_window.close_running_app", side_effect=close_app),
               patch.object(self.root, "wait_window", side_effect=respond) as confirm,
               patch("shelf_window.os.startfile", create=True) as launch):
-            self.click(self.right_click_app(key).buttons["Get updates"])
+            self.click(self.right_click_app(key, close_available=True).buttons["Get updates"])
             self.assertEqual(self.ui.displayed_status(key), "Waiting for the app to close")
 
             self.ui.change_language("uk")
             self.ui.palette_name.set("Orchid")
             self.ui.mode.set("Dark")
             self.ui.refresh_theme()
-            self.click(self.right_click_app(key).buttons["Close"])
+            self.click(self.right_click_app(key, close_available=True).buttons["Close"])
             confirm.assert_called_once()
             self.assertTrue(running)
             launch.assert_not_called()
@@ -568,7 +570,7 @@ class DesktopTest(unittest.TestCase):
 
             self.ui.mode.set("Light")
             self.ui.refresh_theme()
-            self.click(self.right_click_app(key).buttons["Close"])
+            self.click(self.right_click_app(key, close_available=True).buttons["Close"])
             self.assertEqual(confirm.call_count, 2)
             self.assertFalse(running)
             self.assertEqual(app.read_bytes(), b"")
@@ -601,7 +603,7 @@ class DesktopTest(unittest.TestCase):
               patch("shelf_window.app_is_running", return_value=True) as running,
               patch("shelf_window.close_running_app", return_value=True) as close,
               patch("shelf_window.os.startfile", create=True) as launch):
-            self.click(self.right_click_app(key).buttons["Get updates"])
+            self.click(self.right_click_app(key, close_available=True).buttons["Get updates"])
             root = self.ui.jobs[key].cache_root(self.dest)
             package = self.stage_pending_download_for(key)
             pending = root / "pending.json"
@@ -610,7 +612,7 @@ class DesktopTest(unittest.TestCase):
             pending.write_text(json.dumps(saved))
             self.ui.reload()
 
-            self.click(self.right_click_app(key).buttons["Close"])
+            self.click(self.right_click_app(key, close_available=True).buttons["Close"])
             close.assert_called_once_with(app, force=False)
             launch.assert_not_called()
             self.assertTrue(json.loads(pending.read_text())["manual_install"])
@@ -4834,7 +4836,7 @@ class DesktopTest(unittest.TestCase):
               patch("fetch_store.app_is_running", side_effect=is_running),
               patch("shelf_window.app_is_running", side_effect=is_running),
               patch("shelf_window.os.startfile", create=True) as launch):
-            self.right_click_app(key).buttons["Get updates"].invoke()
+            self.right_click_app(key, close_available=True).buttons["Get updates"].invoke()
             try:
                 self.wait_for(response.waiting.is_set)
                 close.assert_not_called()
@@ -4888,7 +4890,7 @@ class DesktopTest(unittest.TestCase):
                       patch("shelf_window.app_is_running", side_effect=is_running),
                       patch("shelf_window.install_and_restore") as install,
                       patch("shelf_window.os.startfile", create=True) as launch):
-                    self.right_click_app(key).buttons["Get updates"].invoke()
+                    self.right_click_app(key, close_available=True).buttons["Get updates"].invoke()
                     try:
                         self.wait_for(lambda: response.waiting.is_set() and key in self.ui.transfers)
                         self.assertEqual(self.ui.displayed_status(key), "Downloading…")

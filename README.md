@@ -48,7 +48,7 @@ Right-click an item and choose **Install** to run its Windows installer. If the 
 
 For a portable ZIP, 7z, or RAR package or a local app folder, **Install** copies the app into `%LOCALAPPDATA%\Programs\<AppName>` and creates a shortcut in the current user's Start menu. If there are several candidate executables, choose which one the shortcut opens. **Open app folder** opens the installed copy after installation. Use **Get updates** to download a new package. Relf updates a running installed copy automatically. For an app that is closed, use **Install** to apply the downloaded package.
 
-Choose **Close** from the app menu when Relf detects the app is running. The menu shows **Closing…** while Relf waits for the app to exit. If it stays open, Relf asks whether to force it to close. Choose **Install** separately when you are ready to apply a downloaded update. If the app uses a separate executable from its installer, set **Running app EXE (optional)** under **Edit item → General**.
+The app menu shows **Close** when Relf detects the app is running and can close it. The status row shows progress while Relf waits for the app to exit. If it stays open, Relf asks whether to force it to close. Choose **Install** separately when you are ready to apply a downloaded update. If the app uses a separate executable from its installer, set **Running app EXE (optional)** under **Edit item → General**.
 
 Right-click an item to choose how much to delete. Each command asks for confirmation.
 

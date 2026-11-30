@@ -390,7 +390,6 @@ class ShelfWindow:
         self.busy = False
         self.requested_action = self.bulk_action = None
         self.install_key = None
-        self.closing_key = None
         self.installing = set()
         self.cancel_events = {}
         self.active_items = {}
@@ -1914,10 +1913,14 @@ class ShelfWindow:
         can_open = not self.busy and isinstance(job, (Recipe, LocalItem))
         if check_running:
             self.app_menu_close_path = self.running_app_path(job) if can_open else None
-        self.app_menu.buttons["Close"].configure(
-            text=tr("Closing…" if self.closing_key == key else "Close"),
-            state="normal" if can_open and self.app_menu_close_path else "disabled")
+        close = self.app_menu.buttons["Close"]
         install = self.app_menu.buttons["Install"]
+        can_close = can_open and self.app_menu_close_path is not None
+        close.configure(state="normal" if can_close else "disabled")
+        if can_close:
+            close.pack(fill="x", before=install)
+        else:
+            close.pack_forget()
         cancel_install = cancel_action == "install"
         can_install = can_open and not self.app_menu_close_path and key not in self.installing and self.can_install(job)
         install.configure(text=tr("Cancel" if cancel_install else "Install"),
@@ -2115,7 +2118,6 @@ class ShelfWindow:
                 self.root.after(100, finish_close, True)
                 return
             self.busy = False
-            self.closing_key = None
             if self.app_menu_key == key:
                 self.app_menu_close_path = None if closed else path
             if closed:
@@ -2125,7 +2127,6 @@ class ShelfWindow:
             self.controls()
 
         self.busy = True
-        self.closing_key = key
         self.download_progress.update_progress(None, None)
         self.controls()
         self.set_status("Closing {name}.", name=name)
