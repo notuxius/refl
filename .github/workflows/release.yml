@@ -19,6 +19,8 @@ env:
 jobs:
   release:
     runs-on: windows-latest
+    outputs:
+      announcement: ${{ steps.sign.outputs.announcement }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -33,21 +35,34 @@ jobs:
           if ($env:RELEASE_TAG -cne "v$version") { throw "Tag must match shelf_version.py" }
           $notes = Get-Content -LiteralPath "release-notes/$env:RELEASE_TAG.md" -Raw -ErrorAction Stop
           if ([string]::IsNullOrWhiteSpace($notes)) { throw "Release notes are empty for $env:GITHUB_REF_NAME" }
-      - name: Check update announcement configuration
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pyinstaller==6.22.3
+      - name: Sign release announcement
+        id: sign
+        if: vars.RELF_UPDATE_TOPIC != ''
         env:
-          RELF_UPDATE_TOPIC: ${{ vars.RELF_UPDATE_TOPIC }}
-          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          RELF_UPDATE_PUBLIC_KEY: ${{ vars.RELF_UPDATE_PUBLIC_KEY }}
+          RELF_UPDATE_SIGNING_KEY: ${{ secrets.RELF_UPDATE_SIGNING_KEY }}
         run: |
-          if ($env:RELF_UPDATE_TOPIC -and -not $env:NTFY_TOKEN) {
-            throw 'Set the NTFY_TOKEN secret when RELF_UPDATE_TOPIC is configured.'
-          }
+          $announcement = @'
+          import os
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+          key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(os.environ["RELF_UPDATE_SIGNING_KEY"]))
+          public_key = bytes.fromhex(os.environ["RELF_UPDATE_PUBLIC_KEY"])
+          if key.public_key().public_bytes_raw() != public_key:
+              raise SystemExit("The release announcement keys do not match.")
+          tag = os.environ["RELEASE_TAG"]
+          print(f"{tag} {key.sign(tag.encode('ascii')).hex()}")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Could not sign the release announcement.' }
+          "announcement=$announcement" >> $env:GITHUB_OUTPUT
       - name: Run tests
         run: python run_tests.py
-      - name: Install PyInstaller
-        run: python -m pip install pyinstaller==6.22.3
       - name: Build executable
         env:
           RELF_UPDATE_TOPIC: ${{ vars.RELF_UPDATE_TOPIC }}
+          RELF_UPDATE_PUBLIC_KEY: ${{ vars.RELF_UPDATE_PUBLIC_KEY }}
         run: python -m PyInstaller --noconfirm Relf.spec
       - name: Push release tag
         if: github.event_name == 'workflow_dispatch'
@@ -69,8 +84,12 @@ jobs:
         shell: bash
         env:
           RELF_UPDATE_TOPIC: ${{ vars.RELF_UPDATE_TOPIC }}
-          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          ANNOUNCEMENT: ${{ needs.release.outputs.announcement }}
         run: |
+          if [[ -z "$ANNOUNCEMENT" ]]; then
+            echo "::error::The release workflow did not produce a signed announcement."
+            exit 1
+          fi
           ready() {
             curl --fail --silent --show-error --max-time 15 \
               --header 'Cache-Control: no-cache' \
@@ -86,8 +105,7 @@ jobs:
             sleep "$delay"
             if ready; then
               curl --fail --silent --show-error --retry 3 --max-time 15 --output /dev/null \
-                --header "Authorization: Bearer $NTFY_TOKEN" \
-                --data-binary "$RELEASE_TAG" "https://ntfy.sh/$RELF_UPDATE_TOPIC"
+                --data-binary "$ANNOUNCEMENT" "https://ntfy.sh/$RELF_UPDATE_TOPIC"
               exit 0
             fi
           done

@@ -12,7 +12,7 @@ Download `Relf.exe` from [GitHub Releases](https://github.com/notuxius/refl/rele
 
 The Windows executable checks GitHub for a new Relf release when it opens. Builds with release notifications also listen for new releases over an HTTPS connection to ntfy and check GitHub again when that connection returns after an interruption. Builds without notifications check every 24 hours while open. Click the refresh icon beside the version number in the bottom status row or choose **More → Check for Relf updates** to recheck GitHub and see the latest version. Relf downloads and verifies an available update in the background before showing **Relf update available** in the bottom status row. Click that notice to open the install window immediately. If GitHub rate-limits the check, Relf can still download and verify the last checked release when it’s newer than the installed version. The window shows **Update and restart** only when an update is ready. Relf keeps your app list and settings and restores the previous executable if the updated window fails to open.
 
-To enable notifications in published builds, reserve a topic on [ntfy.sh](https://ntfy.sh/) and grant anonymous read-only access. Set the GitHub Actions repository variable `RELF_UPDATE_TOPIC` to its name and store a token for an account that can publish to that topic in the `NTFY_TOKEN` Actions secret. The build bundles the topic name. Keep it stable so previously published builds continue to receive announcements. If the **Announce published update** job fails, rerun that job from the release workflow.
+Release notifications use an ordinary public topic on ntfy.sh. Relf accepts announcements signed with the release key, then checks the release on GitHub. To enable notifications for a build, set the GitHub Actions variables `RELF_UPDATE_TOPIC` and `RELF_UPDATE_PUBLIC_KEY`, and put the matching Ed25519 private key in the `RELF_UPDATE_SIGNING_KEY` Actions secret. Store both keys as hex-encoded raw 32-byte keys. Keep the topic and public key stable so previously published builds can verify new announcements. If the **Announce published update** job fails, rerun that job from the release workflow.
 
 To run from source, use Python 3.13 or newer. Double-click `relf_ui.pyw` or open PowerShell in this folder and run:
 
@@ -182,7 +182,7 @@ For a stable installer URL with a reliable HTTP `Last-Modified` header, choose *
 
 Set the Relf version in `shelf_version.py` before each release. Use `MAJOR.MINOR.PATCH` and bump the major number for breaking changes, the minor number for compatible features, or the patch number for compatible fixes. Reset lower numbers to zero when the major or minor number increases.
 
-On Windows with PyInstaller installed, run `python -m PyInstaller Relf.spec` to build `dist\Relf.exe`. The footer, publisher request headers, and Windows file properties all read the same release version.
+On Windows with PyInstaller installed, run `python -m pip install -r requirements.txt`, then run `python -m PyInstaller Relf.spec` to build `dist\Relf.exe`. The footer, publisher request headers, and Windows file properties all read the same release version.
 
 ## Run the tests
 

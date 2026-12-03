@@ -4552,12 +4552,12 @@ class DesktopTest(unittest.TestCase):
         listening = Event()
         feeds = []
 
-        def listen(topic, notify, stopped):
+        def listen(topic, _key, notify, stopped):
             feeds.append((topic, notify, stopped))
             listening.set()
 
         with (patch("shelf_window.relf_executable", return_value=executable),
-              patch("shelf_window.relf_update_topic", return_value="relf-test"),
+              patch("shelf_window.relf_update_feed", return_value=("relf-test", object())),
               patch("shelf_window.listen_for_relf_releases", side_effect=listen),
               patch("shelf_window.check_for_update", side_effect=[
                   (__version__, None), (release.version, release), (release.version, release),
@@ -4592,7 +4592,7 @@ class DesktopTest(unittest.TestCase):
     def test_relf_checks_again_after_one_day_and_defers_while_busy(self):
         executable = self.dest.parent / "Relf.exe"
         with (patch("shelf_window.relf_executable", return_value=executable),
-              patch("shelf_window.relf_update_topic", return_value=None),
+              patch("shelf_window.relf_update_feed", return_value=None),
               patch("shelf_window.check_for_update", return_value=("0.45.0", None)) as check,
               patch.object(self.root, "after", wraps=self.root.after) as schedule):
             self.ui.start_relf_update_checks()

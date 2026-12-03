@@ -16,6 +16,9 @@ import tempfile
 from time import monotonic, sleep
 from urllib.error import HTTPError
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
 from fetch_sources import (GitHubRateLimited, defer_github_checks, digest, open_url, read_page,
                            sha256, windows_product_version, write_chunks)
 from shelf_cancel import cancel_scope, publisher_items, read_chunks
@@ -55,15 +58,15 @@ def version_from_tag(tag):
         return tag[1:]
 
 
-def relf_update_topic():
-    path = Path(__file__).with_name("relf-update-topic.txt")
-    with suppress(OSError, UnicodeError):
-        topic = path.read_text(encoding="utf-8").strip()
+def relf_update_feed():
+    path = Path(__file__).with_name("relf-update-feed.txt")
+    with suppress(OSError, ValueError):
+        topic, public_key = path.read_text(encoding="utf-8").splitlines()
         if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", topic):
-            return topic
+            return topic, Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_key))
 
 
-def listen_for_relf_releases(topic, notify, stopped):
+def listen_for_relf_releases(topic, public_key, notify, stopped):
     """Send None when the feed opens and a version when a newer tag arrives."""
     url = f"{NTFY_URL}/{topic}/json"
     delay = 1
@@ -75,8 +78,12 @@ def listen_for_relf_releases(topic, notify, stopped):
                 opened = False
                 while not stopped.is_set():
                     line = response.readline(8192)
-                    if not line.endswith(b"\n"):
+                    if not line:
                         break
+                    if not line.endswith(b"\n"):
+                        while line and not line.endswith(b"\n") and not stopped.is_set():
+                            line = response.readline(8192)
+                        continue
                     try:
                         event = json.loads(line)
                     except (ValueError, RecursionError):
@@ -86,10 +93,14 @@ def listen_for_relf_releases(topic, notify, stopped):
                     if event.get("event") == "open" and not opened:
                         opened = True
                         notify(None)
-                    if event.get("event") == "message":
-                        version = version_from_tag(event.get("message"))
-                        if version and is_newer_version(version):
-                            notify(version)
+                    message = event.get("message")
+                    if event.get("event") == "message" and isinstance(message, str):
+                        tag, _, signature = message.partition(" ")
+                        version = version_from_tag(tag)
+                        if version and is_newer_version(version) and len(signature) == 128:
+                            with suppress(ValueError, InvalidSignature):
+                                public_key.verify(bytes.fromhex(signature), tag.encode("ascii"))
+                                notify(version)
         except HTTPError as exc:
             exc.close()
         except (OSError, HTTPException):

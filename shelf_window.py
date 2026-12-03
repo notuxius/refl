@@ -55,7 +55,7 @@ from shelf_theme import (ARROW_DOWN, ARROW_UP, NAV_ICON_INSET, PALETTES, SORT_CH
                         work_area, write_appearance, write_preference)
 from shelf_update import (EXE_NAME, RelfUpdateRateLimited, check_for_update, discard_update, finish_relaunch,
                           install_update, is_newer_version, listen_for_relf_releases, read_cached_release,
-                          relf_executable, relf_update_topic, stage_update)
+                          relf_executable, relf_update_feed, stage_update)
 from shelf_version import __version__
 
 
@@ -1386,12 +1386,12 @@ class ShelfWindow:
     def start_relf_update_checks(self):
         if relf_executable() is None:
             return
-        topic = relf_update_topic()
-        if topic is None:
+        feed = relf_update_feed()
+        if feed is None:
             self.check_relf_updates_periodically()
             return
         self.relf_announcements.put(None)
-        Thread(target=listen_for_relf_releases, args=(topic, self.relf_announcements.put, self.relf_feed_stopped),
+        Thread(target=listen_for_relf_releases, args=(*feed, self.relf_announcements.put, self.relf_feed_stopped),
                daemon=True).start()
         self.relf_check_timer = self.root.after(500, self.poll_relf_announcements)
 

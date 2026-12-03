@@ -30,9 +30,12 @@ topic = os.environ.get('RELF_UPDATE_TOPIC')
 if topic:
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', topic):
         raise ValueError('RELF_UPDATE_TOPIC must be an ntfy topic name')
-    topic_file = Path(workpath) / 'relf-update-topic.txt'
-    topic_file.write_text(topic, encoding='utf-8')
-    data.append((str(topic_file), '.'))
+    public_key = os.environ.get('RELF_UPDATE_PUBLIC_KEY', '')
+    if not re.fullmatch(r'[0-9a-fA-F]{64}', public_key):
+        raise ValueError('RELF_UPDATE_PUBLIC_KEY must be the hex-encoded Ed25519 public key')
+    feed_file = Path(workpath) / 'relf-update-feed.txt'
+    feed_file.write_text(f'{topic}\n{public_key}', encoding='utf-8')
+    data.append((str(feed_file), '.'))
 
 app = Analysis([str(root / 'relf_ui.pyw')], datas=data)
 exe = EXE(
