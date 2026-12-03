@@ -1583,6 +1583,75 @@ class RelfTest(unittest.TestCase):
         self.assertIn("Publisher SHA-256 mismatch", self.cli("fetch", expected_code=1))
         self.assertEqual(live.read_bytes(), self.archive.read_bytes())
 
+    def test_github_release_channels_rank_tags_and_match_assets_across_pages(self):
+        base = {"id": "tool", "github": "owner/tool", "asset_pattern": "*-x64.zip"}
+
+        def release(tag, *, name="tool-x64.zip", **metadata):
+            return {"tag_name": tag, "assets": [{"name": name, "browser_download_url": self.recipe["download"]}],
+                    **metadata}
+
+        pages = [
+            [release("v9.0-rc1", draft=True), release("v4.0-preview2", name="tool-arm64.zip"),
+             release("v3.0-alpha1"), release("v2.0-beta9")],
+            [release("v2.0-beta10"), release("v1.9-rc1"), release("v1.8", prerelease=True), release("v1.7")],
+            [release("v2.5-preview1")],
+        ]
+
+        def lookup(url):
+            return json.dumps(release("v1.7") if url.endswith("/latest") else pages[int(url.rsplit("=", 1)[1]) - 1])
+
+        with patch("fetch_sources.GITHUB_RELEASE_PAGE_SIZE", 4), patch("fetch_sources.read_page", side_effect=lookup) as read:
+            self.assertEqual(Recipe.from_data(base).resolve().version, "v1.7")
+            read.assert_called_once_with("https://api.github.com/repos/owner/tool/releases/latest")
+            for channel, expected in (("all", "v3.0-alpha1"), ("beta", "v2.0-beta10"), ("preview", "v2.5-preview1"),
+                                      ("alpha", "v3.0-alpha1"), ("rc", "v1.9-rc1")):
+                with self.subTest(channel=channel):
+                    recipe = Recipe.from_data({**base, "release_channel": channel})
+                    self.assertEqual(recipe.resolve().version, expected)
+            all_releases = Recipe.from_data({**base, "release_channel": "all"}).github_candidates(history=True)
+            self.assertEqual([(entry.tag, entry.release_type) for entry in all_releases], [
+                ("v3.0-alpha1", "alpha"), ("v2.5-preview1", "preview"), ("v2.0-beta10", "beta"), ("v2.0-beta9", "beta"),
+                ("v1.9-rc1", "rc"), ("v1.8", "prerelease"), ("v1.7", "stable"),
+            ])
+
+    def test_github_channel_change_keeps_newer_installed_beta_and_rejects_queued_beta(self):
+        base = {"id": "tool", "github": "owner/tool", "asset_pattern": "tool.zip"}
+        beta = Recipe.from_data({**base, "release_channel": "beta"})
+        stable = Recipe.from_data(base)
+        self.assertEqual(beta.fingerprint(), stable.fingerprint())
+        stable_tag, beta_tag = "v2.0.5", "v2.1.0-beta.10"
+        asset = {"name": "tool.zip", "browser_download_url": self.recipe["download"],
+                 "digest": "sha256:" + hashlib.sha256(self.archive.read_bytes()).hexdigest()}
+
+        def lookup(url):
+            current = {"tag_name": stable_tag, "assets": [asset]}
+            preview = {"tag_name": beta_tag, "prerelease": True, "assets": [asset]}
+            return json.dumps(current if url.endswith("/latest") else [preview, current])
+
+        with (patch("fetch_sources.read_page", side_effect=lookup),
+              patch("urllib.request.OpenerDirector.open", side_effect=self.reply)):
+            self.assertEqual(execute("check", beta, self.dest, {}).available, beta_tag)
+            self.assertEqual(execute("fetch", beta, self.dest, {}).local, beta_tag)
+            root = beta.cache_root(self.dest)
+            current = json.loads((root / "current.json").read_text())
+            installed = Path(current["published"]["path"])
+            self.assertEqual(current["release_type"], "beta")
+            self.assertEqual(execute("fetch", stable, self.dest, {}).status, DOWNGRADE_SKIPPED)
+
+            beta_tag = "v2.2.0-beta.1"
+            with patch("fetch_store.request_app_close", return_value=True):
+                waiting = execute("fetch", beta, self.dest, {}, update_app_path=lambda *_: installed)
+            self.assertEqual((waiting.status, waiting.available), ("Pending", beta_tag))
+            self.assertEqual(execute("verify", stable, self.dest, {}).status, "Verified")
+            with patch("fetch_store.publish") as publish:
+                self.assertEqual(execute("resume", stable, self.dest, {}).status, "Unknown")
+                publish.assert_not_called()
+            self.assertFalse((root / "pending.json").exists())
+
+            stable_tag = "v2.1.0"
+            self.assertEqual(execute("fetch", stable, self.dest, {}).local, stable_tag)
+            self.assertEqual(execute("check", stable, self.dest, {}).status, "Latest")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -169,6 +169,104 @@ class Release:
     asset: str = ""
     modified: str = ""
     source_folder: str = ""
+    release_type: str = ""
+    published_at: str = ""
+
+
+RELEASE_TYPES = {"stable": "Stable", "preview": "Preview", "alpha": "Alpha", "beta": "Beta",
+                 "rc": "Release candidate", "prerelease": "Prerelease"}
+RELEASE_CHANNELS = {"stable": "Stable only", "all": "Include all prereleases", "preview": "Stable and preview",
+                    "alpha": "Stable and alpha", "beta": "Stable and beta", "rc": "Stable and release candidates"}
+GITHUB_RELEASE_PAGE_SIZE = 20
+_STAGE_NAME = r"release[-_. ]?candidate|pre[-_. ]?release|preview|alpha|beta|rc|pre|a|b"
+_RELEASE_STAGE = re.compile(rf"^({_STAGE_NAME})(?=$|[0-9.\-_ ])", re.IGNORECASE)
+_NUMBERED_STAGE = re.compile(rf"^([vV]?[0-9]+(?:\.[0-9]+)*)[.\-_ ]?({_STAGE_NAME})"
+                             r"[.\-_ ]?([0-9]+(?:\.[0-9]+)*)?(\+[0-9A-Za-z.-]+)?$", re.IGNORECASE)
+
+
+def stage_type(label):
+    name = label.lower()
+    if name.startswith("release"):
+        return "rc"
+    if name.endswith("release"):
+        return "prerelease"
+    return {"a": "alpha", "b": "beta", "pre": "preview"}.get(name, name)
+
+
+def github_release_type(tag, prerelease=False):
+    if match := _NUMBERED_STAGE.fullmatch(tag):
+        return stage_type(match[2])
+    # Recognize suffixes such as v2.0-beta.1-win and names such as Preview-2026.
+    suffix = re.sub(r"^[vV]?[0-9]+(?:\.[0-9]+)*[-_. ]", "", tag, count=1)
+    if match := _RELEASE_STAGE.match(suffix):
+        label = stage_type(match[1])
+        if match[1].lower() not in {"a", "b"} or suffix[match.end():].lstrip(".-_ ")[:1].isdigit():
+            return label
+    return "prerelease" if prerelease else "stable"
+
+
+def version_order(version, release_type=""):
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", version):
+        return "date", (version, release_type in ("", "stable"))
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} UTC", version):
+        return "timestamp", (version, release_type in ("", "stable"))
+    if stage := _NUMBERED_STAGE.fullmatch(version):
+        version = f"{stage[1]}-{stage_type(stage[2])}" + (f".{stage[3]}" if stage[3] else "")
+    match = re.fullmatch(r"[vV]?([0-9]{1,16}(?:\.[0-9]{1,16}){0,7})"
+                         r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?", version)
+    if match is None:
+        return None
+    number, prerelease = match.groups()
+    parts = tuple(map(int, number.split(".")))
+    parts += (0,) * (8 - len(parts))
+    identifiers = tuple((0, len(part.lstrip("0")), part.lstrip("0")) if part.isdecimal() else (1, part)
+                        for part in prerelease.split(".")) if prerelease else ()
+    return "number", (parts, prerelease is None and release_type in ("", "stable"), identifiers)
+
+
+def version_is_newer(installed, offered, *, installed_type="", offered_type="", installed_at="", offered_at=""):
+    left, right = version_order(installed, installed_type), version_order(offered, offered_type)
+    if left is not None and right is not None and left[0] == right[0]:
+        return left[1] > right[1]
+    return bool(installed_at and offered_at and installed_at > offered_at)
+
+
+@dataclass(frozen=True)
+class GitHubRelease:
+    tag: str
+    release_type: str
+    published_at: str
+    assets: tuple
+    matches: tuple
+
+
+def github_release_list(api):
+    page = 1
+    while True:
+        releases = json.loads(read_page(f"{api}/releases?per_page={GITHUB_RELEASE_PAGE_SIZE}&page={page}"))
+        if not isinstance(releases, list):
+            raise ValueError("The GitHub releases list could not be read.")
+        yield from releases
+        if len(releases) < GITHUB_RELEASE_PAGE_SIZE:
+            return
+        page += 1
+
+
+def newest_github_releases(releases):
+    families = {}
+    for release in releases:
+        family, order = version_order(release.tag, release.release_type) or ("opaque", ())
+        families.setdefault(family, []).append((order, release.published_at, release))
+    for family in families.values():
+        family.sort(key=lambda entry: entry[:2])
+    # Use publication time to choose between the heads of otherwise incomparable version families.
+    ranked = []
+    while families:
+        key = max(families, key=lambda name: families[name][-1][1])
+        ranked.append(families[key].pop()[2])
+        if not families[key]:
+            del families[key]
+    return ranked
 
 
 def github_snapshot_release(recipe):
@@ -257,6 +355,7 @@ class Recipe:
     iso_mirror: tuple[str, str] | None = None
     running_exe: Path | None = None
     icon_exe: Path | None = None
+    release_channel: str = "stable"
 
     @classmethod
     def read(cls, path):
@@ -304,6 +403,10 @@ class Recipe:
             raise ValueError("A Start menu shortcut requires a published executable")
         checksum = sha256(data["sha256"]) if "sha256" in data else None
         github = data.get("github", "")
+        release_channel = data.get("release_channel", "stable")
+        if "release_channel" in data and (not github or not isinstance(release_channel, str)
+                                           or release_channel not in RELEASE_CHANNELS):
+            raise ValueError("Choose a valid release channel for a GitHub release source.")
         page = pattern = download = asset = archive = checksum_pattern = resolver = ""
         direct_version = data.get("direct_version", "")
         if "direct_version" in data:
@@ -384,6 +487,7 @@ class Recipe:
                    download_resolver=resolver, extract_folder=extract_folder, shortcut=shortcut,
                    apply_custom_settings=apply_settings, settings_files=settings, updates_disabled=updates_disabled,
                    direct_version=direct_version, companions=companions, iso_mirror=iso_mirror,
+                   release_channel=release_channel,
                    running_exe=running_executable(data),
                    icon_exe=configured_executable(data.get("icon_exe", ""), "Enter the full path to the icon EXE file."),
                    companion_dir=path.parent / "companions" / path.stem if path is not None else None, **metadata)
@@ -521,15 +625,52 @@ class Recipe:
                 raise ValueError("The archive filename conflicts with the extraction folder")
             return Release(version, download, archive, checksum, asset)
 
-        release = json.loads(read_page(f"https://api.github.com/repos/{self.github}/releases/latest"))
+        candidates = self.github_candidates()
+        if not candidates:
+            raise ValueError("No published versions in the selected release channel.")
+        return self.release_from_github(candidates[0])
+
+    def allows_release_type(self, release_type):
+        return self.release_channel == "all" or release_type in ("stable", self.release_channel)
+
+    def github_candidate(self, release):
+        if release.get("draft"):
+            return None
         version = release["tag_name"].strip()
         if not version:
             raise ValueError("Empty GitHub release tag")
-        assets = [item for item in release["assets"]
-                  if item.get("state", "uploaded") == "uploaded"
-                  and fnmatch.fnmatchcase(item["name"], self.asset_pattern)]
+        release_type = github_release_type(version, release.get("prerelease", False))
+        if not self.allows_release_type(release_type):
+            return None
+        assets = tuple(release["assets"])
+        matches = tuple(item for item in assets if item.get("state", "uploaded") == "uploaded"
+                        and fnmatch.fnmatchcase(item["name"], self.asset_pattern))
+        return GitHubRelease(version, release_type, release.get("published_at") or "", assets, matches)
+
+    def github_candidates(self, *, history=False):
+        api = f"https://api.github.com/repos/{self.github}"
+        preferred = None
+        if self.release_channel == "stable":
+            try:
+                preferred = self.github_candidate(json.loads(read_page(api + "/releases/latest")))
+            except HTTPError as exc:
+                if exc.code != 404:
+                    raise
+                exc.close()
+            if preferred is not None and not history:
+                return [preferred]
+
+        eligible = [candidate for release in github_release_list(api)
+                    if (candidate := self.github_candidate(release)) is not None]
+        matching = newest_github_releases([release for release in eligible if release.matches])
+        if preferred is not None:
+            return [preferred, *(release for release in matching if release.tag != preferred.tag)]
+        return matching or newest_github_releases(eligible)[:1]
+
+    def release_from_github(self, release):
+        assets = release.matches
         if len(assets) != 1:
-            candidates = ", ".join(item["name"] for item in (assets or release["assets"])) or message("(none)")
+            candidates = ", ".join(item["name"] for item in (assets or release.assets)) or message("(none)")
             raise ValueError(message("Expected one asset matching {pattern!r}, found {count}. Assets: {assets}",
                                      pattern=self.asset_pattern, count=len(assets), assets=candidates))
         chosen = assets[0]
@@ -545,7 +686,8 @@ class Recipe:
             if checksum and checksum != published:
                 raise ValueError("GitHub and recipe checksums disagree")
             checksum = published
-        return Release(version, source_url(chosen["browser_download_url"]), archive, checksum)
+        return Release(release.tag, source_url(chosen["browser_download_url"]), archive, checksum,
+                       release_type=release.release_type, published_at=release.published_at)
 
     def versioned_members(self, version):
         if not any("{version}" in name for name in self.extract):

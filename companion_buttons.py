@@ -82,7 +82,7 @@ def add_companion_buttons(parent, data, get_root, on_error, row, *, open_instruc
     actions = companion_actions(data)
     script, admin, manuals = actions.script, actions.admin, actions.manuals
     if not script and not manuals:
-        return
+        return {}
     group = ttk.Frame(parent)
     group.grid(row=row, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
@@ -93,11 +93,16 @@ def add_companion_buttons(parent, data, get_root, on_error, row, *, open_instruc
         except (OSError, ValueError) as exc:
             on_error(tr(error_detail(exc)))
 
+    icons = {}
+
+    def add_button(label, icon, relative, action, *, row, column, padx=0):
+        button = ttk.Button(group, text=label, compound="left", command=lambda: invoke(relative, action))
+        button.grid(row=row, column=column, sticky="w", padx=padx, pady=2)
+        icons[button] = icon
+
     if script:
-        ttk.Button(group, text=tr("Run restore script"),
-                   command=lambda: invoke(script, "run")).grid(row=0, column=0, sticky="w", pady=2)
-        ttk.Button(group, text=tr("Edit restore script"),
-                   command=lambda: invoke(script, "edit")).grid(row=0, column=1, sticky="w", padx=6, pady=2)
+        add_button(tr("Run restore script"), "code_xml", script, "run", row=0, column=0)
+        add_button(tr("Edit restore script"), "edit", script, "edit", row=0, column=1, padx=6)
         ttk.Label(group, text=str(script), style="Muted.TLabel").grid(row=1, column=0, columnspan=2, sticky="w")
     for index, manual in enumerate(manuals, 2 if script else 0):
         folder_label = tr("Show in folder")
@@ -105,9 +110,9 @@ def add_companion_buttons(parent, data, get_root, on_error, row, *, open_instruc
             label = tr("Open instructions")
             if len(manuals) > 1:
                 label += f" ({manual.parent.name or manual.stem})"
-            ttk.Button(group, text=label, command=lambda p=manual: invoke(p, "open")).grid(
-                row=index, column=0, sticky="w", pady=2)
+            add_button(label, "info", manual, "open", row=index, column=0)
         elif len(manuals) > 1:
             folder_label += f" ({manual})"
-        ttk.Button(group, text=folder_label, command=lambda p=manual: invoke(p, "folder")).grid(
-            row=index, column=1 if open_instructions else 0, sticky="w", padx=6 if open_instructions else 0, pady=2)
+        add_button(folder_label, "folder_open", manual, "folder",
+                   row=index, column=1 if open_instructions else 0, padx=6 if open_instructions else 0)
+    return icons

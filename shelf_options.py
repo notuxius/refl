@@ -8,7 +8,7 @@ from releaseshelf import (app_folder_preference_path, load_targets, previous_ver
                           read_destination, validate_app_folder)
 from shelf_focus import make_modal
 from shelf_i18n import LANGUAGES, tr
-from shelf_icons import make_icon
+from shelf_icons import make_icon, set_button_icon
 from shelf_language_menu import LanguageMenu
 from shelf_message import error_detail
 from shelf_paint import stage_window
@@ -70,7 +70,7 @@ class OptionsWindow(tk.Toplevel):
         self.download_path = FittedLabel(downloads, anchor="w", takefocus=False)
         self.download_path.grid(row=0, column=0, sticky="nsew")
         self.download_path.set_text(str(folder))
-        self.browse_button = ttk.Button(downloads, command=self.choose_download_folder)
+        self.browse_button = ttk.Button(downloads, compound="left", command=self.choose_download_folder)
         self.browse_button.grid(row=0, column=1, padx=(6, 0), sticky="e")
         self.download_hint = ttk.Label(downloads, wraplength=390, style="Muted.TLabel", font=("Segoe UI", 9))
         self.download_hint.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
@@ -88,7 +88,7 @@ class OptionsWindow(tk.Toplevel):
         app_location.columnconfigure(0, weight=1)
         self.app_folder_path = FittedLabel(app_location, anchor="w", takefocus=False)
         self.app_folder_path.grid(row=0, column=0, sticky="ew")
-        self.app_folder_browse = ttk.Button(app_location, command=self.choose_app_folder)
+        self.app_folder_browse = ttk.Button(app_location, compound="left", command=self.choose_app_folder)
         self.app_folder_browse.grid(row=0, column=1, padx=(6, 0))
         self.app_folder_hint = ttk.Label(app_location, wraplength=390, style="Muted.TLabel", font=("Segoe UI", 9))
         self.app_folder_hint.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
@@ -104,7 +104,7 @@ class OptionsWindow(tk.Toplevel):
                                                   textvariable=self.previous_versions)
         self.previous_versions_entry.grid(row=0, column=1, padx=6)
         self.previous_versions_entry.bind("<Return>", lambda _: self.save_previous_versions())
-        self.save_previous_versions_button = ttk.Button(retention, command=self.save_previous_versions)
+        self.save_previous_versions_button = ttk.Button(retention, compound="left", command=self.save_previous_versions)
         self.save_previous_versions_button.grid(row=0, column=2)
 
         self.appearance_heading = ttk.Label(body, font=heading_font)
@@ -170,7 +170,7 @@ class OptionsWindow(tk.Toplevel):
             self.viewport.yview_moveto((bottom - height) / self.body.winfo_height())
 
     def apply_language(self, code):
-        self.title(tr("Options"))
+        self.title(tr("Settings"))
         self.language_heading.configure(text=tr("Language"))
         self.language_button.configure(text=LANGUAGES[code][0])
         self.language_menu.select(code)
@@ -268,6 +268,10 @@ class OptionsWindow(tk.Toplevel):
                                   selectbackground=palette.text, selectforeground=palette.surface, padding=4)
         self.close_icon = make_icon(self, "cancel", palette.text)
         self.close_button.configure(image=self.close_icon)
+        actions = ((self.browse_button, "folder_open"), (self.app_folder_browse, "folder_open"),
+                   (self.save_previous_versions_button, "save"))
+        self.action_images = {button: set_button_icon(button, icon, palette.text, palette.muted)
+                              for button, icon in actions}
         self.language_icon = make_icon(self, "language", palette.accent)
         self.language_button.configure(image=self.language_icon)
         self.language_menu.apply_theme(palette)

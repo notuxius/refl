@@ -22,7 +22,7 @@ from checklist_window import ChecklistWindow
 from companion_buttons import install_and_restore
 from fetch_sources import PORTABLE_ARCHIVES, Recipe
 from fetch_store import (DOWNGRADE_SKIPPED, FILES_IN_USE, WAITING_FOR_CLOSE, Result, apply_published_settings,
-                         defer_app_install, file_in_use, is_folder_target, pending_result, read_state,
+                         defer_app_install, file_in_use, is_folder_target, pending_outside_channel, pending_result, read_state,
                          target_for_version)
 from recipe_editor import ACTIONS, ACTION_ICONS, RecipeEditor, save_recipe
 from releaseshelf import (DEFAULT_PREVIOUS_VERSIONS, ERRORS, GITHUB_PAUSED, MAX_PARALLEL_ITEMS,
@@ -49,8 +49,9 @@ from shelf_progress import DownloadProgress
 from shelf_running_app import app_is_running, close_running_app
 from shelf_scroll import grid_horizontal_scrollbar, grid_scrollable
 from shelf_text import CELL_TEXT_INSETS, TK_CELL_INSETS, FittedLabel, FittedTreeview, FullTextTooltip, fit_text
-from shelf_theme import (ARROW_DOWN, ARROW_UP, NAV_ICON_INSET, PALETTES, WINDOW_SIDE_PADDING, bind_button_badge, initial_geometry,
-                        preference_path, read_appearance, style_titlebar, style_widgets, system_mode,
+from shelf_theme import (ARROW_DOWN, ARROW_UP, NAV_ICON_INSET, PALETTES, SORT_CHEVRON_DOWN, SORT_CHEVRON_UP,
+                        WINDOW_SIDE_PADDING, bind_button_badge, combobox,
+                        initial_geometry, preference_path, read_appearance, style_titlebar, style_widgets, system_mode,
                         work_area, write_appearance, write_preference)
 from shelf_update import (EXE_NAME, RelfUpdateRateLimited, check_for_update, discard_update, finish_relaunch,
                           install_update, read_cached_release, relf_executable, stage_update)
@@ -107,10 +108,12 @@ def confirm_force_close(parent, palette, name):
         confirmed = True
         dialog.destroy()
 
-    no = ttk.Button(actions, text=tr("No"), width=8, command=dialog.destroy)
+    no = ttk.Button(actions, text=tr("No"), compound="left", width=8, command=dialog.destroy)
     no.pack(side="left")
-    yes = ttk.Button(actions, text=tr("Yes"), width=8, style="Primary.TButton", command=accept)
+    yes = ttk.Button(actions, text=tr("Yes"), compound="left", width=8, style="Primary.TButton", command=accept)
     yes.pack(side="left", padx=(8, 0))
+    dialog.action_images = (set_button_icon(no, "cancel", palette.text, palette.muted),
+                            set_button_icon(yes, "check", palette.on_accent, palette.muted))
     no.bind("<Return>", lambda _: no.invoke())
     yes.bind("<Return>", lambda _: yes.invoke())
     dialog.bind("<Escape>", lambda _: dialog.destroy())
@@ -209,12 +212,14 @@ class RelfUpdateDialog(tk.Toplevel):
             grid_scrollable(self.notes)
         actions = ttk.Frame(body)
         actions.grid(row=4, sticky="e", pady=(10, 0))
-        close = ttk.Button(actions, text=tr("Close"), command=self.destroy)
+        close = ttk.Button(actions, text=tr("Close"), compound="left", command=self.destroy)
         close.pack(side="left")
+        self.close_images = set_button_icon(close, "cancel", palette.text, palette.muted)
         self.install = None
         if ready:
             self.install = ttk.Button(actions, text=tr("Update and restart"), style="Primary.TButton",
-                                      command=install_update)
+                                      compound="left", command=install_update)
+            self.install_images = set_button_icon(self.install, "refresh_cw", palette.on_accent, palette.muted)
             self.install.pack(side="left", padx=(8, 0))
             self.install.bind("<Return>", lambda _: self.install.invoke())
         close.bind("<Return>", lambda _: close.invoke())
@@ -257,7 +262,7 @@ def initial_result(job, dest, checklist_history):
     except ERRORS as exc:
         return Result("Error", detail=error_detail(exc))
     local = current["version"] if current else "-"
-    if pending:
+    if pending and not pending_outside_channel(job, pending):
         return pending_result(pending, current, "Run Get updates to retry publication.")
     return Result("Unknown", local)
 
@@ -616,7 +621,7 @@ class ShelfWindow:
         self.sidebar_footer = footer = ttk.Frame(self.sidebar_body, style="Sidebar.TFrame")
         footer.grid(row=1, column=0, sticky="sew")
         footer.columnconfigure(0, weight=1)
-        self.options_button = ttk.Button(footer, text="Options", command=self.open_options,
+        self.options_button = ttk.Button(footer, text="Settings", command=self.open_options,
                                          style="Nav.TButton", compound="left")
         self.icon_widgets[self.options_button] = ("settings", "text", 20)
 
@@ -630,7 +635,7 @@ class ShelfWindow:
         self.sidebar_hint_timer = None
         self.sidebar_labels = {button: (VIEWS[name], self.nav_counts[name]) for name, button in self.nav_buttons.items()}
         self.sidebar_labels[self.categories_button] = ("Categories", self.categories_arrow)
-        self.sidebar_labels[self.options_button] = ("Options", None)
+        self.sidebar_labels[self.options_button] = ("Settings", None)
         for button, (_, badge) in self.sidebar_labels.items():
             button.bind("<Configure>", lambda _, b=button: self.fit_sidebar_button(b))
             if badge is not None:
@@ -1113,7 +1118,9 @@ class ShelfWindow:
         self.empty_title.trace_add("write", lambda *_: title.set_text(self.empty_title.get()))
         ttk.Label(self.empty_panel, textvariable=self.empty_detail, style="Small.TLabel",
                   wraplength=300, justify="center").pack(pady=(4, 0))
-        self.reset_search_button = ttk.Button(self.empty_panel, text="Reset search", command=self.clear_search)
+        self.reset_search_button = ttk.Button(self.empty_panel, text="Reset search", compound="left",
+                                              command=self.clear_search)
+        self.icon_widgets[self.reset_search_button] = ("reload", "text", 16)
 
     def fit_table_rows(self, _event=None):
         tree = self.tree
@@ -1316,7 +1323,9 @@ class ShelfWindow:
         self.download_progress.grid(row=0, column=3, padx=(12, 0))
         self.download_progress.grid_remove()
         self.relf_update_button = ttk.Button(footer, text=tr("Relf update available"),
-                                            style="Footer.Command.TButton", command=self.open_relf_install_dialog)
+                                            style="Footer.Command.TButton", compound="left",
+                                            command=self.open_relf_install_dialog)
+        self.icon_widgets[self.relf_update_button] = ("updates", "text", 16)
         self.relf_update_button.grid(row=0, column=4, padx=(12, 0))
         self.relf_update_button.grid_remove()
         refresh = self.relf_refresh_button = ttk.Button(
@@ -1654,21 +1663,21 @@ class ShelfWindow:
         total = len(UPDATE_RETRY_DELAYS)
         statuses.append(tr("Retry {attempt}/{total}", attempt=total, total=total))
         statuses.extend(tr("{action}…", action=tr(action)) for action in (*WORKING.values(), "Downloading"))
+        sort_icon_width = self.tree.heading_image_width(SORT_CHEVRON_DOWN)
         for name, width in COLUMN_WIDTHS.items():
-            label = tr(name)
+            label_width = heading_font.measure(tr(name)) + 22
             if name in SORTABLE_COLUMNS:
-                label += " " + ARROW_DOWN
+                label_width += sort_icon_width
             if name == "Status":
                 width = max(width, max(row_font.measure(text) for text in statuses) + CELL_TEXT_INSETS)
-            self.column_widths[name] = max(width, heading_font.measure(label) + 22)
+            self.column_widths[name] = max(width, label_width)
         self.fit_columns()
 
     def refresh_headings(self):
+        sorted_column = self.visible_sort_column()
+        chevron = SORT_CHEVRON_DOWN if self.sort_descending else SORT_CHEVRON_UP
         for name in COLUMN_WIDTHS:
-            suffix = ""
-            if name == self.visible_sort_column():
-                suffix = " " + (ARROW_DOWN if self.sort_descending else ARROW_UP)
-            self.tree.set_caption(name, tr(name), suffix)
+            self.tree.set_caption(name, tr(name), image=chevron if name == sorted_column else "")
 
     def sort_by(self, column):
         self.sort_descending = column == self.visible_sort_column() and not self.sort_descending
@@ -2185,7 +2194,7 @@ class ShelfWindow:
         frame = ttk.Frame(dialog, padding=16)
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text=tr("Choose the executable for the Start menu shortcut.")).pack(anchor="w")
-        choice = ttk.Combobox(frame, values=choices, state="readonly", width=50)
+        choice = combobox(frame, values=choices, state="readonly", width=50)
         choice.pack(fill="x", pady=8)
         buttons = ttk.Frame(frame)
         buttons.pack(anchor="e")
@@ -2197,9 +2206,13 @@ class ShelfWindow:
                 selected = choice.get()
                 dialog.destroy()
 
-        ttk.Button(buttons, text=tr("Cancel"), command=dialog.destroy).pack(side="left", padx=(0, 8))
-        install = ttk.Button(buttons, text=tr("Install"), command=confirm, style="Primary.TButton", state="disabled")
+        cancel = ttk.Button(buttons, text=tr("Cancel"), compound="left", command=dialog.destroy)
+        cancel.pack(side="left", padx=(0, 8))
+        install = ttk.Button(buttons, text=tr("Install"), compound="left", command=confirm,
+                             style="Primary.TButton", state="disabled")
         install.pack(side="left")
+        dialog.action_images = (set_button_icon(cancel, "cancel", self.palette.text, self.palette.muted),
+                                set_button_icon(install, "download", self.palette.on_accent, self.palette.muted))
         choice.bind("<<ComboboxSelected>>", lambda _: install.state(["!disabled"]))
         dialog.bind("<Escape>", lambda _: dialog.destroy())
         dialog.bind("<Return>", lambda _: confirm())
@@ -2391,6 +2404,7 @@ class ShelfWindow:
                     and (previous_job == job or (
                         previous_job.previous_ids == job.previous_ids
                         and previous_job.fingerprint() == job.fingerprint()
+                        and previous_job.release_channel == job.release_channel
                         and previous_job.apply_custom_settings == job.apply_custom_settings
                         and previous_job.settings_files == job.settings_files))):
                 self.results[key] = old_results[key]
@@ -2549,6 +2563,8 @@ class ShelfWindow:
             fields.extend([job.id, self.category(key)])
             if isinstance(job, Recipe):
                 fields.extend(job.previous_ids)
+                result = self.results[key]
+                fields.extend(version for version in (result.local, result.available) if version != "-")
         return any(query in value.casefold() for value in fields)
 
     def name(self, key):

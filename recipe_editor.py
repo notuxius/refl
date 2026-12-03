@@ -3,16 +3,20 @@
 import json
 import os
 from pathlib import Path
+from queue import Empty, Queue
 import tempfile
+from threading import Event, Thread
 import tkinter as tk
 from tkinter import filedialog, ttk
 
 from companion_buttons import add_companion_buttons
-from fetch_sources import Recipe, WINDOWS_ISO_PAGE, WINDOWS_ISO_RESOLVER
+from fetch_sources import (GitHubRateLimited, RELEASE_CHANNELS, RELEASE_TYPES, Recipe, WINDOWS_ISO_PAGE,
+                           WINDOWS_ISO_RESOLVER, defer_github_checks, newest_github_releases)
 from fetch_store import fetch_lock
 from releaseshelf import ERRORS
+from shelf_cancel import JobCanceled, cancel_scope
 from shelf_focus import make_modal
-from shelf_icons import make_icon
+from shelf_icons import make_icon, set_button_icon
 from shelf_checklist import catalog_item, read_catalog_item
 from shelf_i18n import tr
 from shelf_message import error_detail, message
@@ -20,7 +24,7 @@ from shelf_paint import stage_window
 from shelf_progress import DownloadProgress
 from shelf_scroll import grid_scrollable
 from shelf_text import FittedLabel
-from shelf_theme import WINDOW_SIDE_PADDING, category_picker, initial_geometry, style_titlebar
+from shelf_theme import SORT_CHEVRON_DOWN, SORT_CHEVRON_UP, WINDOW_SIDE_PADDING, combobox, initial_geometry, style_titlebar
 
 
 PAGE_FIELDS = ("page", "version_pattern", "download", "download_resolver", "sha256_pattern", "iso_mirror")
@@ -141,11 +145,16 @@ class RecipeEditor(tk.Toplevel):
         self.fields = {}
         self.buttons = {}
         self.images = {}
+        self.companion_icons = {}
         self.tab_icons = {}
         self.detail = None
+        self.release_search_timer = self.release_search_cancel = None
         self.raw_editor = raw is not None
         self.tabs = tabs = ttk.Notebook(frame, style="Editor.TNotebook")
         tabs.grid(row=0, column=0, sticky="nsew")
+        self.footer = ttk.Frame(frame)
+        self.footer.grid(row=2, column=0, sticky="ew")
+        self.footer.columnconfigure(0, weight=1)
         if self.raw_editor:
             area = ttk.Frame(tabs, padding=TAB_PADDING)
             area.columnconfigure(0, weight=1)
@@ -168,8 +177,9 @@ class RecipeEditor(tk.Toplevel):
                       style="Muted.TLabel").grid(row=3, column=1, sticky="w", pady=(0, 10))
             self.field(catalog_tab, 4, "category", choices=categories)
             self.field(catalog_tab, 5, "running_exe")
-            ttk.Button(catalog_tab, text=tr("Browse…"), command=self.browse_running_exe).grid(
-                row=5, column=2, sticky="w", padx=(6, 0))
+            self.browse_button = ttk.Button(catalog_tab, text=tr("Browse…"), compound="left",
+                                            command=self.browse_running_exe)
+            self.browse_button.grid(row=5, column=2, sticky="w", padx=(6, 0))
             self.apply_settings = tk.BooleanVar(self, self.data.get("apply_custom_settings", False))
             self.restore_after_install = tk.BooleanVar(self, self.data.get("restore_after_install", True))
             if path is not None:
@@ -184,15 +194,20 @@ class RecipeEditor(tk.Toplevel):
                 if item.companions.script or portable_settings:
                     ttk.Checkbutton(catalog_tab, text=tr("Run restore script after installation"),
                                     variable=self.restore_after_install).grid(row=8, column=1, sticky="w", pady=(6, 0))
-                add_companion_buttons(catalog_tab, self.data, lambda: path.parent / "companions" / path.stem,
-                                      lambda error: self.error.set(error), 9, open_instructions=False,
-                                      get_app_folder=get_app_folder)
-            source = ttk.Frame(tabs, padding=TAB_PADDING)
+                self.companion_icons = add_companion_buttons(
+                    catalog_tab, self.data, lambda: path.parent / "companions" / path.stem,
+                    lambda error: self.error.set(error), 9, open_instructions=False, get_app_folder=get_app_folder)
+            inset, vertical_padding = TAB_PADDING
+            left_inset = inset + 1
+            source = ttk.Frame(tabs, padding=(0, vertical_padding, 0, 0))
             source.columnconfigure(1, weight=1)
+            source.rowconfigure(1, weight=1)
             self.add_tab(source, "Source", "language")
-            ttk.Label(source, text=tr("Source type")).grid(row=0, column=0, sticky="w", padx=(0, 12))
+            # Use the notebook's outer border at the sides and bottom of the results.
+            tabs.tab(source, padding=(-1, 0, -1, -1))
+            ttk.Label(source, text=tr("Source type")).grid(row=0, column=0, sticky="w", padx=(left_inset, 12))
             switch = ttk.Frame(source)
-            switch.grid(row=0, column=1, sticky="w", pady=(2, 9))
+            switch.grid(row=0, column=1, sticky="w", padx=(0, inset), pady=(2, 9))
             current_source = next((source for source, fields in SOURCE_FIELDS.items() if fields[0] in self.data),
                                   "Publisher page")
             self.source = tk.StringVar(self, current_source)
@@ -201,8 +216,11 @@ class RecipeEditor(tk.Toplevel):
                 ttk.Radiobutton(switch, text=tr(name), value=name, variable=self.source, style="Theme.Toolbutton",
                                 command=self.show_source).pack(side="left")
                 group = ttk.Frame(source)
-                group.columnconfigure(1, weight=1)
-                group.grid(row=1, column=0, columnspan=2, sticky="nsew")
+                github_source = name == "GitHub release"
+                group.columnconfigure(0 if github_source else 1, weight=1)
+                group.grid(row=1, column=0, columnspan=2, sticky="nsew",
+                           padx=0 if github_source else (left_inset, inset),
+                           pady=0 if github_source else (0, vertical_padding))
                 self.source_frames[name] = group
             page = self.source_frames["Publisher page"]
             self.field(page, 0, "page")
@@ -221,16 +239,20 @@ class RecipeEditor(tk.Toplevel):
             ttk.Label(page, text=tr("Use {version} in the download URL or archive filename."),
                       style="Muted.TLabel").grid(row=6, column=1, sticky="w", pady=(5, 0))
             github = self.source_frames["GitHub release"]
-            self.field(github, 0, "github")
-            self.field(github, 1, "asset_pattern")
+            github_form = ttk.Frame(github)
+            github_form.columnconfigure(1, weight=1)
+            github_form.grid(row=0, column=0, sticky="ew", padx=(left_inset, inset))
+            self.field(github_form, 0, "github")
+            self.field(github_form, 1, "asset_pattern")
             direct = self.source_frames["Direct download"]
             self.field(direct, 0, "direct_download")
             self.field(direct, 1, "direct_version")
             ttk.Label(direct, text=tr("Leave blank to track the download modification time."),
                       style="Muted.TLabel").grid(row=2, column=1, sticky="w")
             self.field(self.source_frames["Local file or folder"], 0, "local_path")
-            ttk.Label(github, text=tr("Example: owner/repository and *-windows-x64.zip"), style="Muted.TLabel"
+            ttk.Label(github_form, text=tr("Example: owner/repository and *-windows-x64.zip"), style="Muted.TLabel"
                       ).grid(row=2, column=1, sticky="w")
+            self.add_release_finder(github_form, github)
             self.show_source()
             options = ttk.Frame(tabs, padding=TAB_PADDING)
             options.columnconfigure(1, weight=1)
@@ -255,8 +277,8 @@ class RecipeEditor(tk.Toplevel):
         self.error = tk.StringVar(self)
         ttk.Label(frame, textvariable=self.error, wraplength=530, style="EditorError.TLabel"
                   ).grid(row=1, column=0, sticky="ew", pady=(8, 2))
-        buttons = ttk.Frame(frame)
-        buttons.grid(row=2, column=0, sticky="e")
+        buttons = ttk.Frame(self.footer)
+        buttons.grid(row=0, column=1, sticky="e")
         buttons.columnconfigure((0, 2), weight=1, uniform="actions")
         buttons.columnconfigure(1, minsize=8)
         self.cancel_button = ttk.Button(buttons, text=tr("Cancel"), compound="left", command=self.destroy)
@@ -278,13 +300,21 @@ class RecipeEditor(tk.Toplevel):
         self.tabs.add(area, text=tr(label), compound="left")
         self.tab_icons[area] = icon
 
+    def add_footer_actions(self, pane):
+        actions = ttk.Frame(self.footer)
+        actions.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        actions.grid_remove()
+        pane.bind("<Map>", lambda _: actions.grid(), add="+")
+        pane.bind("<Unmap>", lambda _: actions.grid_remove(), add="+")
+        return actions
+
     def add_app_info(self, tabs):
         info = ttk.Frame(tabs, padding=TAB_PADDING)
         info.columnconfigure(0, weight=1)
         info.rowconfigure(0, weight=1)
         self.add_tab(info, "Item info", "info")
         panel = ttk.Frame(info, style="Surface.TFrame", padding=(0, 12))
-        panel.grid(row=0, column=0, sticky="nsew", pady=(0, 12))
+        panel.grid(row=0, column=0, sticky="nsew")
         panel.columnconfigure(0, weight=1)
         panel.rowconfigure(1, weight=1)
         self.detail_title = FittedLabel(panel, style="Detail.TLabel")
@@ -295,8 +325,7 @@ class RecipeEditor(tk.Toplevel):
         self.download_progress = DownloadProgress(panel)
         self.download_progress.grid(row=2, column=0, sticky="ew", padx=12, pady=(8, 0))
         self.download_progress.grid_remove()
-        actions = ttk.Frame(info)
-        actions.grid(row=1, column=0, sticky="w")
+        actions = self.add_footer_actions(info)
         for action, label in ACTIONS.items():
             button = ttk.Button(actions, text=tr(label), compound="left",
                                 command=lambda a=action: self.run_action(a))
@@ -348,9 +377,149 @@ class RecipeEditor(tk.Toplevel):
         if choices is None:
             entry = ttk.Entry(group, textvariable=value, width=49)
         else:
-            entry = category_picker(group, value, choices, width=49)
+            entry = combobox(group, textvariable=value, values=choices, width=49)
         entry.grid(row=row, column=1, sticky="ew", pady=5)
         return entry
+
+    def add_release_finder(self, form, group):
+        ttk.Label(form, text=tr("Release channel")).grid(row=3, column=0, sticky="w", padx=(0, 12))
+        self.release_channel = tk.StringVar(self)
+        self.channel_picker = combobox(form, state="readonly", textvariable=self.release_channel,
+                                       values=tuple(tr(label) for label in RELEASE_CHANNELS.values()))
+        self.channel_picker.current(tuple(RELEASE_CHANNELS).index(self.data.get("release_channel", "stable")))
+        self.channel_picker.grid(row=3, column=1, sticky="ew", pady=5)
+
+        find = self.add_footer_actions(group)
+        self.find_releases_button = ttk.Button(find, text=tr("Find releases"), compound="left",
+                                               command=self.find_releases)
+        self.find_releases_button.pack(side="left")
+        self.release_search_status = FittedLabel(find, style="Muted.TLabel")
+        self.release_search_status.pack(side="left", fill="x", expand=True, padx=(10, 0))
+
+        self.release_results = ttk.Frame(group, style="Line.TFrame", padding=(0, 1, 0, 0))
+        self.release_results.grid(row=1, column=0, sticky="nsew")
+        group.rowconfigure(1, weight=1)
+        self.release_sort = None
+        self.release_version_rank = {}
+        self.release_tree = ttk.Treeview(self.release_results, columns=("version", "type", "download"),
+                                         show="headings", height=5)
+        for column, title, width in (("version", "Version", 135), ("type", "Release type", 115),
+                                     ("download", "Matching download", 245)):
+            self.release_tree.heading(column, text=tr(title))
+            self.release_tree.column(column, width=width)
+        for column in self.release_tree["columns"][:-1]:
+            self.release_tree.tk.call(self.release_tree, "heading", column, "state", "alternate")
+            self.release_tree.heading(column, command=lambda name=column: self.sort_release_results(name))
+        scrollbar = grid_scrollable(self.release_tree, horizontal=True, reserve_space=False)
+        scrollbar.configure(style="Release.Vertical.TScrollbar")
+        self.release_results.grid_remove()
+        for field in (self.fields["github"], self.fields["asset_pattern"], self.release_channel):
+            field.trace_add("write", self.reset_release_search)
+        self.bind("<Destroy>", self.close_release_search, add="+")
+
+    def selected_release_channel(self):
+        return tuple(RELEASE_CHANNELS)[self.channel_picker.current()]
+
+    def close_release_search(self, event):
+        if event.widget is self:
+            self.cancel_release_search()
+
+    def cancel_release_search(self):
+        if self.release_search_cancel is not None:
+            self.release_search_cancel.set()
+            self.release_search_cancel = None
+        if self.release_search_timer is not None:
+            self.after_cancel(self.release_search_timer)
+            self.release_search_timer = None
+
+    def reset_release_search(self, *_):
+        self.cancel_release_search()
+        self.release_search_status.set_text("")
+        self.release_tree.delete(*self.release_tree.get_children())
+        self.release_version_rank.clear()
+        self.release_results.grid_remove()
+        self.find_releases_button.state(["!disabled"])
+
+    def find_releases(self):
+        self.reset_release_search()
+        data = {"id": "release-lookup", "release_channel": self.selected_release_channel()}
+        for key in GITHUB_FIELDS:
+            if not (value := self.fields[key].get()):
+                self.release_search_status.set_text(tr("Enter a value for {key}.", key=message(FIELD_LABELS[key])))
+                return
+            data[key] = value
+        try:
+            recipe = Recipe.from_data(data)
+        except ERRORS as exc:
+            self.release_search_status.set_text(tr(error_detail(exc)))
+            return
+        results = Queue()
+        canceled = self.release_search_cancel = Event()
+
+        def lookup():
+            token = defer_github_checks.set(True)
+            try:
+                with cancel_scope(canceled):
+                    results.put((recipe.github_candidates(history=True), None))
+            except JobCanceled:
+                return
+            except GitHubRateLimited:
+                results.put(([], message("GitHub is limiting update checks. Try again later.")))
+            except ERRORS as exc:
+                results.put(([], error_detail(exc)))
+            finally:
+                defer_github_checks.reset(token)
+
+        self.find_releases_button.state(["disabled"])
+        self.release_search_status.set_text(tr("Searching GitHub releases…"))
+        Thread(target=lookup, daemon=True, name="GitHub release search").start()
+        self.release_search_timer = self.after(50, self.show_release_search, results)
+
+    def show_release_search(self, results):
+        try:
+            releases, error = results.get_nowait()
+        except Empty:
+            self.release_search_timer = self.after(50, self.show_release_search, results)
+            return
+        self.release_search_cancel = self.release_search_timer = None
+        self.find_releases_button.state(["!disabled"])
+        if not releases:
+            self.release_search_status.set_text(tr(error or "No published versions in the selected release channel."))
+            return
+        preferred = releases[0]
+        if len(preferred.matches) == 1:
+            text = tr("Update candidate: {version}", version=preferred.tag)
+        elif preferred.matches:
+            text = tr("Multiple downloads match {version}.", version=preferred.tag)
+        else:
+            text = tr("No download matches {version}.", version=preferred.tag)
+        self.release_search_status.set_text(text)
+        self.release_version_rank = {release.tag: index for index, release in
+                                     enumerate(reversed(newest_github_releases(releases)))}
+        for release in releases:
+            assets = ", ".join(asset["name"] for asset in release.matches) or tr("(none)")
+            self.release_tree.insert("", "end", values=(release.tag, tr(RELEASE_TYPES[release.release_type]), assets))
+        self.apply_release_sort()
+        self.release_results.grid()
+
+    def sort_release_results(self, column):
+        self.release_sort = column, self.release_sort == (column, False)
+        self.apply_release_sort()
+
+    def apply_release_sort(self):
+        if self.release_sort is None:
+            return
+        column, descending = self.release_sort
+        tree = self.release_tree
+
+        def sort_key(row):
+            value = tree.set(row, column)
+            return self.release_version_rank[value] if column == "version" else value.casefold()
+
+        tree.set_children("", *sorted(tree.get_children(), key=sort_key, reverse=descending))
+        chevron = SORT_CHEVRON_DOWN if descending else SORT_CHEVRON_UP
+        for name in ("version", "type"):
+            tree.heading(name, image=chevron if name == column else "")
 
     def browse_running_exe(self):
         field = self.fields["running_exe"]
@@ -387,6 +556,10 @@ class RecipeEditor(tk.Toplevel):
         disabled = make_icon(self, "save", palette.muted)
         self.save_button.configure(image=(normal, "disabled", disabled))
         self.images["save"] = (normal, disabled)
+        if not self.raw_editor:
+            self.images["browse"] = set_button_icon(self.browse_button, "folder_open", palette.text, palette.muted)
+            self.images["find_releases"] = set_button_icon(self.find_releases_button, "search",
+                                                            palette.text, palette.muted)
         for area, icon in self.tab_icons.items():
             normal = make_icon(self, icon, palette.muted)
             active = make_icon(self, icon, palette.text)
@@ -397,6 +570,8 @@ class RecipeEditor(tk.Toplevel):
             disabled = make_icon(self, ACTION_ICONS[action], palette.muted)
             button.configure(image=(normal, "disabled", disabled))
             self.images[action] = (normal, disabled)
+        for button, icon in self.companion_icons.items():
+            self.images[button] = set_button_icon(button, icon, palette.text, palette.muted)
         self.text_area.configure(bg=palette.surface, fg=palette.text, insertbackground=palette.text,
                                  selectbackground=palette.selection, selectforeground=palette.text,
                                  highlightthickness=1, highlightbackground=palette.line,
@@ -425,6 +600,10 @@ class RecipeEditor(tk.Toplevel):
             else:
                 data.pop(key, None)
         source = self.source.get()
+        if source == "GitHub release" and (channel := self.selected_release_channel()) != "stable":
+            data["release_channel"] = channel
+        else:
+            data.pop("release_channel", None)
         if source == "Direct download" and (value := self.fields["direct_version"].get().strip()):
             data["direct_version"] = value
         else:

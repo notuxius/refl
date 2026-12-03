@@ -256,7 +256,7 @@ def run_job(action, recipe, dest, target, on_progress=None, *, prepared=None, de
     with fetch_lock(root) if action == "fetch" else nullcontext():
         state = read_state(root, "current.json")
         local = state["version"] if state else "-"
-        if prepared is not None and prepared.can_reuse_release(root, state):
+        if prepared is not None and prepared.job == recipe and prepared.can_reuse_release(root, state):
             release = prepared.release
         else:
             try:

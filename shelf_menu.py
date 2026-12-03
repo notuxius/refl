@@ -6,7 +6,7 @@ from tkinter import ttk
 from shelf_focus import tab_focus
 from shelf_icons import set_button_icon
 from shelf_i18n import tr
-from shelf_theme import ARROW_DOWN, ARROW_UP, bind_button_badge, work_area
+from shelf_theme import bind_button_badge, work_area
 
 
 class AppMenu(tk.Toplevel):
@@ -165,7 +165,7 @@ class DropdownMenu(AppMenu):
     def __init__(self, owner):
         super().__init__(owner)
         self.join = ttk.Frame(self, style="Surface.TFrame", height=1)
-        self.arrow = ttk.Label(owner, text=ARROW_DOWN, style="DropdownArrow.TLabel", takefocus=False)
+        self.arrow = ttk.Label(owner, style="DropdownArrow.TLabel", takefocus=False)
         self.arrow.place(relx=1, rely=0.5, x="-9p", anchor="e")
         bind_button_badge(owner, self.arrow, self.sync_arrow)
         owner.configure(command=self.open_below)
@@ -175,7 +175,6 @@ class DropdownMenu(AppMenu):
     def sync_arrow(self):
         states = self.master.state()
         self.arrow.state([s if s in states else f"!{s}" for s in ("disabled", "selected", "pressed", "active", "focus")])
-        self.arrow.configure(text=ARROW_UP if "selected" in states else ARROW_DOWN)
 
     def open_below(self, event=None):
         if self.winfo_viewable():

@@ -14,11 +14,12 @@ from shelf_checkboxes import checkbox_image, header_image
 from shelf_checklist import Checklist, SetupStep, catalog_item, run_checklist_step
 from shelf_focus import make_modal
 from shelf_i18n import tr
+from shelf_icons import set_button_icon
 from shelf_message import error_detail
 from shelf_paint import stage_window
 from shelf_scroll import grid_scrollable
 from shelf_text import FittedLabel, FittedTreeview
-from shelf_theme import initial_geometry, style_titlebar
+from shelf_theme import combobox, initial_geometry, style_titlebar
 
 
 class ChecklistWindow(tk.Toplevel):
@@ -38,6 +39,7 @@ class ChecklistWindow(tk.Toplevel):
         self.selected = [step.selected for step in self.item.steps]
         self.outputs = {}
         self.events = Queue()
+        self.action_icons = {}
         frame = ttk.Frame(self, padding=16)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(0, weight=1)
@@ -59,14 +61,16 @@ class ChecklistWindow(tk.Toplevel):
             paths.grid(row=1, column=1, sticky="ew", pady=(0, 6))
             paths.columnconfigure(0, weight=1)
             ttk.Entry(paths, textvariable=self.folder).grid(row=0, column=0, sticky="ew")
-            ttk.Button(paths, text=tr("Browse…"), command=self.choose_folder).grid(row=0, column=1, padx=(6, 0))
+            browse = ttk.Button(paths, text=tr("Browse…"), compound="left", command=self.choose_folder)
+            browse.grid(row=0, column=1, padx=(6, 0))
+            self.action_icons[browse] = "folder_open"
 
         self.steps = [step.copy() for step in self.data["steps"]]
         self.edit_index = 0
         self.picker = None
         if len(self.steps) > 1:
             ttk.Label(general, text=tr("Adjustment")).grid(row=2, column=0, sticky="w")
-            self.picker = ttk.Combobox(general, state="readonly")
+            self.picker = combobox(general, state="readonly")
             self.picker.grid(row=2, column=1, sticky="ew", pady=(2, 6))
             self.picker.bind("<<ComboboxSelected>>", self.switch_step)
         self.label = tk.StringVar(self)
@@ -105,10 +109,10 @@ class ChecklistWindow(tk.Toplevel):
         detail.grid(row=1, column=0, sticky="ew", pady=(8, 4))
         detail.bind("<Configure>", lambda e: detail.configure(wraplength=max(100, e.width - 6)))
         self.error = tk.StringVar(self)
-        add_companion_buttons(body, self.data,
-                              lambda: self.path.parent / os.path.expandvars(self.folder.get().strip())
-                              if "software_folder" in self.data else self.path.parent / "companions" / self.path.stem,
-                              self.error.set, 2)
+        self.action_icons.update(add_companion_buttons(
+            body, self.data, lambda: self.path.parent / os.path.expandvars(self.folder.get().strip())
+            if "software_folder" in self.data else self.path.parent / "companions" / self.path.stem,
+            self.error.set, 2))
         ttk.Label(frame, textvariable=self.error, wraplength=560, style="EditorError.TLabel").grid(
             row=1, column=0, sticky="w")
         run_actions = ttk.Frame(body)
@@ -116,13 +120,16 @@ class ChecklistWindow(tk.Toplevel):
         run_actions.columnconfigure(0, weight=1)
         self.summary = FittedLabel(run_actions, anchor="w")
         self.summary.grid(row=0, column=0, sticky="ew")
-        self.apply_button = ttk.Button(run_actions, text=tr("Apply selected"), command=self.apply)
+        self.apply_button = ttk.Button(run_actions, text=tr("Apply selected"), compound="left", command=self.apply)
         self.apply_button.grid(row=0, column=1)
+        self.action_icons[self.apply_button] = "check"
         actions = ttk.Frame(frame)
         actions.grid(row=2, column=0, sticky="e", pady=(6, 0))
-        self.close_button = ttk.Button(actions, text=tr("Close"), command=self.close)
+        self.close_button = ttk.Button(actions, text=tr("Close"), compound="left", command=self.close)
         self.close_button.grid(row=0, column=0)
-        self.save_button = ttk.Button(actions, text=tr("Save"), style="Primary.TButton", command=self.save_and_close)
+        self.action_icons[self.close_button] = "cancel"
+        self.save_button = ttk.Button(actions, text=tr("Save"), compound="left", style="Primary.TButton",
+                                      command=self.save_and_close)
         self.save_button.grid(row=0, column=1, padx=(6, 0))
         self.tabs.bind("<<NotebookTabChanged>>", self.refresh_checklist)
         tree.focus("0")
@@ -207,6 +214,10 @@ class ChecklistWindow(tk.Toplevel):
     def apply_theme(self, palette):
         self.palette = palette
         self.configure(background=palette.canvas)
+        self.action_images = {button: set_button_icon(button, icon, palette.text, palette.muted)
+                              for button, icon in self.action_icons.items()}
+        self.action_images[self.save_button] = set_button_icon(self.save_button, "save",
+                                                               palette.on_accent, palette.muted)
         for field in (self.description, self.script):
             field.configure(bg=palette.surface, fg=palette.text, insertbackground=palette.text,
                             selectbackground=palette.selection, selectforeground=palette.text, relief="flat",

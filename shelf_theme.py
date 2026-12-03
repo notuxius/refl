@@ -12,6 +12,7 @@ from tkinter import ttk
 
 from shelf_checkboxes import style_checkboxes
 from shelf_focus import arrow_focus, tab_focus
+from shelf_icons import make_icon
 from shelf_text import TREE_TEXT_PAD
 
 THEME_MODES = ("System", "Light", "Dark")
@@ -19,6 +20,8 @@ WINDOW_SIDE_PADDING = 22
 NAV_ICON_INSET = 12
 ARROW_UP = "▲"
 ARROW_DOWN = "▼"
+SORT_CHEVRON_UP = "RelfSortUp"
+SORT_CHEVRON_DOWN = "RelfSortDown"
 HEADING_FONT = ("Segoe UI Semibold", 9)
 
 
@@ -219,17 +222,26 @@ def style_heading_dividers(style, color):
             style.tk.call("image", "create", "photo", image, "-width", width, "-height", height)
         style.element_create(element, "image", blank, ("alternate", right_line), height=1)
         style.element_create(bottom, "image", bottom_line, width=1)
-        # Each heading has either a caption or an icon. Center both in the same space.
         style.layout("Treeview.Heading", [
             ("Treeheading.cell", {"sticky": "nsew"}),
             ("Treeheading.border", {"sticky": "nsew", "children": [
                 ("Treeheading.padding", {"sticky": "nsew", "children": [
-                    ("Treeheading.text", {"sticky": "we"}),
-                    ("Treeheading.image", {"sticky": ""})]})]}),
+                    ("Treeheading.label", {"sticky": "we"})]})]}),
             (element, {"sticky": "nse"}),
             (bottom, {"sticky": "sew"})])
     style.tk.call(right_line, "put", color, "-to", 0, 0, 1, 64)
     style.tk.call(bottom_line, "put", color, "-to", 0, 0, 256, 1)
+
+
+def style_sort_chevrons(style, color):
+    images = style.tk.call("image", "names")
+    for image, name in ((SORT_CHEVRON_UP, "list_chevron_up"), (SORT_CHEVRON_DOWN, "list_chevron_down")):
+        if image not in images:
+            style.tk.call("image", "create", "photo", image, "-width", 13, "-height", 6)
+        chevron = make_icon(style.master, name, color, 20)
+        # The four transparent pixels on the left separate the icon from its caption.
+        style.tk.call(image, "copy", str(chevron), "-from", 9, 7, 18, 13, "-to", 4, 0,
+                      "-compositingrule", "set")
 
 
 def bind_button_badge(button, badge, sync):
@@ -246,10 +258,11 @@ def style_dropdowns(style, palette):
     down, up = "RelfDropdownDown", "RelfDropdownUp"
     field, hover = "RelfComboField", "RelfComboHover"
     if combo_arrow not in style.element_names():
-        # Leave 8 px before the triangle and 12 px between it and the button edge.
         for image in (down, up):
-            style.tk.call("image", "create", "photo", image, "-width", 31, "-height", 6)
-        style.element_create(combo_arrow, "image", down, ("pressed", up))
+            style.tk.call("image", "create", "photo", image, "-width", 9, "-height", 6)
+        style.element_create(combo_arrow, "image", down, ("pressed", up), width=31, sticky="")
+        style.configure("DropdownArrow.TLabel", image=down)
+        style.map("DropdownArrow.TLabel", image=[("selected", up)])
         # A square, fully painted field avoids clam's exposed corner pixels.
         for image in (field, hover):
             style.tk.call("image", "create", "photo", image, "-width", 64, "-height", 32)
@@ -264,17 +277,16 @@ def style_dropdowns(style, palette):
             ("Menubutton.focus", {"sticky": "nswe", "children": [
                 ("Menubutton.padding", {"sticky": "we", "children": [
                     ("Menubutton.label", {"side": "left", "sticky": ""})]})]})]})])
-    for row in range(6):
-        for image, y in ((down, row), (up, 5 - row)):
-            style.tk.call(image, "put", palette.muted, "-to", 8 + row, y, 19 - row, y + 1)
+    for image, name in ((down, "list_chevron_down"), (up, "list_chevron_up")):
+        chevron = make_icon(style.master, name, palette.muted, 20)
+        style.tk.call(image, "copy", str(chevron), "-from", 9, 7, 18, 13, "-compositingrule", "set")
     for image, fill in ((field, palette.surface), (hover, palette.subtle)):
         style.tk.call(image, "put", palette.line, "-to", 0, 0, 64, 32)
         style.tk.call(image, "put", fill, "-to", 1, 1, 63, 31)
 
 
-def category_picker(parent, variable, choices, *, width):
-    field = ttk.Combobox(parent, textvariable=variable, values=choices, width=width, height=10,
-                         font=("Segoe UI", 10))
+def combobox(parent, **options):
+    field = ttk.Combobox(parent, height=10, font=("Segoe UI", 10), **options)
     style = ttk.Style(parent)
     popup = field.tk.call("ttk::combobox::PopdownWindow", field)
     frame = f"{popup}.f"
@@ -290,13 +302,15 @@ def category_picker(parent, variable, choices, *, width):
 
     def style_popup():
         # Tk builds the popup with a classic listbox outside the ttk style system.
+        if field.instate(("readonly",)):
+            field.selection_clear()
         call(popup, "configure", "-background", style.lookup("Line.TFrame", "background"))
-        field.tk.call(f"{popup}.f.l", "configure", "-font", field.cget("font"),
-                      "-background", style.lookup("TCombobox", "fieldbackground"),
-                      "-foreground", style.lookup("TCombobox", "foreground"),
-                      "-selectbackground", style.lookup("TCombobox", "selectbackground", ("focus",)),
-                      "-selectforeground", style.lookup("TCombobox", "selectforeground", ("focus",)),
-                      "-borderwidth", 5, "-relief", "flat", "-selectborderwidth", 0)
+        call(f"{frame}.l", "configure", "-font", field.cget("font"),
+             "-background", style.lookup("TCombobox", "fieldbackground"),
+             "-foreground", style.lookup("TCombobox", "foreground"),
+             "-selectbackground", style.lookup("TCombobox", "selectbackground", ("focus",)),
+             "-selectforeground", style.lookup("TCombobox", "selectforeground", ("focus",)),
+             "-borderwidth", 5, "-relief", "flat", "-selectborderwidth", 0)
 
     field.configure(postcommand=style_popup)
     return field
@@ -431,7 +445,7 @@ def style_widgets(s, p):
                  ("focus", p.selection), ("active", p.subtle)]
     s.map("TMenubutton", background=menu_fill, lightcolor=menu_fill, darkcolor=menu_fill,
           foreground=[("disabled", p.muted)])
-    s.configure("DropdownArrow.TLabel", font=HEADING_FONT, foreground=p.muted, background=p.surface)
+    s.configure("DropdownArrow.TLabel", background=p.surface)
     s.map("DropdownArrow.TLabel", background=menu_fill)
     style_dropdowns(s, p)
     s.configure("More.TMenubutton", space=6)
@@ -529,9 +543,15 @@ def style_widgets(s, p):
     s.map("Treeview", background=[("selected", "focus", "user1", selected_focus), ("selected", p.selection)],
           foreground=[])
     style_heading_dividers(s, p.line)
+    style_sort_chevrons(s, p.muted)
     s.configure("Treeview.Heading", font=HEADING_FONT, background=p.canvas,
-                foreground=p.muted, padding=(TREE_TEXT_PAD, 8), relief="flat", borderwidth=0)
+                foreground=p.muted, padding=(TREE_TEXT_PAD, 8), relief="flat", borderwidth=0,
+                compound="right", space=0)
     s.map("Treeview.Heading", background=[("active", p.subtle)])
     s.configure("TScrollbar", background=p.subtle, troughcolor=p.surface, arrowcolor=p.muted,
                 arrowsize=11, borderwidth=0, lightcolor=p.subtle, darkcolor=p.subtle)
     s.map("TScrollbar", background=[("active", p.line)])
+    # Let the release table and notebook draw the outer edges of the scrollbar.
+    release_scrollbar = "Release.Vertical.TScrollbar"
+    s.layout(release_scrollbar, [("padding", {"sticky": "nsew", "children": s.layout("Vertical.TScrollbar")})])
+    s.configure(release_scrollbar, padding=(0, -1, -1, -1))

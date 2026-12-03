@@ -166,8 +166,8 @@ class FittedTreeview(ttk.Treeview):
             self.event_generate("<<DividerFitted>>")
             return "break"
         col = self.column(display, "id")
-        heading = "".join(self.captions[col])
-        width = self.measure(self.heading_font, heading) + 2 * TREE_TEXT_PAD
+        heading, image = self.captions[col]
+        width = self.measure(self.heading_font, heading) + self.heading_image_width(image) + 2 * TREE_TEXT_PAD
         index = self["columns"].index(col)
         for row in self.get_children():
             if row in self.rows:
@@ -202,7 +202,7 @@ class FittedTreeview(ttk.Treeview):
         col = self.column(display_col, "id")
         if region == "heading":
             if col in self.captions:
-                full = "".join(self.captions[col])
+                full, _ = self.captions[col]
                 if full != self.heading(col, "text"):
                     return full
         else:
@@ -245,8 +245,8 @@ class FittedTreeview(ttk.Treeview):
         self.heading_font = self.style.lookup("Treeview.Heading", "font")
         for row, values in self.rows.items():
             self.draw_row(row, values)
-        for col, (text, suffix) in self.captions.items():
-            self.draw_heading(col, text, suffix)
+        for col, (text, image) in self.captions.items():
+            self.draw_heading(col, text, image)
 
     def set_values(self, row, values):
         self.rows[row] = values
@@ -260,16 +260,18 @@ class FittedTreeview(ttk.Treeview):
             self.item(row, values=values)
             self.displayed_rows[row] = values
 
-    def set_caption(self, col, text, suffix=""):
-        self.captions[col] = (text, suffix)
-        self.draw_heading(col, text, suffix)
+    def set_caption(self, col, text, *, image=""):
+        self.captions[col] = (text, image)
+        self.draw_heading(col, text, image)
 
-    def draw_heading(self, col, text, suffix):
-        caption = text + suffix
+    def heading_image_width(self, image):
+        return int(self.tk.call("image", "width", image)) if image else 0
+
+    def draw_heading(self, col, text, image):
         if self.widths:
-            width = self.widths[self["columns"].index(col)]
-            caption = fit_text(self, self.heading_font, text, width - 2 * TREE_TEXT_PAD, suffix, measure=self.measure)
-        self.heading(col, text=caption)
+            width = self.widths[self["columns"].index(col)] - 2 * TREE_TEXT_PAD - self.heading_image_width(image)
+            text = fit_text(self, self.heading_font, text, width, measure=self.measure)
+        self.heading(col, text=text, image=image)
 
     def delete(self, *items):
         super().delete(*items)

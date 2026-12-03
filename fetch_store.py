@@ -15,7 +15,8 @@ from fnmatch import fnmatchcase
 from functools import cache
 from pathlib import Path
 
-from fetch_sources import PORTABLE_ARCHIVES, digest, filename, stage_release, windows_product_version
+from fetch_sources import (PORTABLE_ARCHIVES, digest, filename, github_release_type, stage_release,
+                           version_is_newer, windows_product_version)
 from shelf_cancel import JobCanceled, cancel_scope, check_canceled, read_chunks
 from shelf_message import error_detail, message
 from shelf_running_app import app_is_running, request_app_close
@@ -399,35 +400,24 @@ def matches(state, recipe, release):
     return (state is not None and state["version"] == release.version
             and state.get("modified", "") == release.modified
             and recipe.matches_fingerprint(state.get("recipe"))
+            and (not release.release_type or saved_release_type(state) == release.release_type)
             and state.get("archive", recipe.archive) == release.archive
             and (not release.checksum or state["sha256"].get(release.archive) == release.checksum))
 
 
-def version_order(version):
-    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", version):
-        return "date", version
-    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} UTC", version):
-        return "timestamp", version
-    match = re.fullmatch(r"[vV]?([0-9]{1,16}(?:\.[0-9]{1,16}){0,7})"
-                         r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?", version)
-    if match is None:
-        return None
-    number, prerelease = match.groups()
-    parts = tuple(map(int, number.split(".")))
-    parts += (0,) * (8 - len(parts))
-    identifiers = tuple((0, len(part.lstrip("0")), part.lstrip("0")) if part.isdecimal() else (1, part)
-                        for part in prerelease.split(".")) if prerelease else ()
-    return "number", (parts, prerelease is None, identifiers)
+def saved_release_type(state):
+    return state.get("release_type") or github_release_type(state["version"])
 
 
-def version_is_newer(installed, offered):
-    left, right = version_order(installed), version_order(offered)
-    return left is not None and right is not None and left[0] == right[0] and left[1] > right[1]
+def pending_outside_channel(recipe, pending):
+    return bool(recipe.github and pending and not recipe.allows_release_type(saved_release_type(pending)))
 
 
-def saved_version_is_newer(recipe, state, offered):
+def saved_version_is_newer(recipe, state, offered, release_type="", published_at=""):
     return (state is not None and recipe.matches_fingerprint(state.get("recipe"))
-            and version_is_newer(state["version"], offered))
+            and version_is_newer(state["version"], offered, offered_type=release_type, offered_at=published_at,
+                                 installed_type=saved_release_type(state) if recipe.github else "",
+                                 installed_at=state.get("published_at", "")))
 
 
 def executable_version(path):
@@ -473,7 +463,7 @@ def downgrade_result(installed, offered, available):
                           installed=installed, offered=offered))
 
 
-def discard_downgrade(root, candidate, current):
+def discard_candidate(root, candidate, current):
     pending = read_state(root, "pending.json")
     if pending and pending["release"] == candidate["release"]:
         (root / "pending.json").unlink()
@@ -505,6 +495,10 @@ def download(root, recipe, release, on_progress=None):
                  "stats": {name: stamp(folder / name) for name in names}}
         if release.modified:
             state["modified"] = release.modified
+        if release.release_type:
+            state["release_type"] = release.release_type
+        if release.published_at:
+            state["published_at"] = release.published_at
         check_canceled()
         folder.rename(releases / release_id)
     return state
@@ -839,9 +833,13 @@ def run_release(action, root, recipe, release, override, on_progress=None, *,
     state = read_state(root, "current.json")
     pending = read_state(root, "pending.json")
     local = state["version"] if state else "-"
-    if saved_version_is_newer(recipe, state, release.version):
+    if pending_outside_channel(recipe, pending):
+        if action == "fetch":
+            discard_candidate(root, pending, state)
+        pending = None
+    if saved_version_is_newer(recipe, state, release.version, release.release_type, release.published_at):
         if action == "fetch" and matches(pending, recipe, release):
-            discard_downgrade(root, pending, state)
+            discard_candidate(root, pending, state)
         return downgrade_result(local, release.version, release.version)
     output = Output.for_release(root, recipe.versioned_members(release.version), release.archive, override,
                                 state or pending, release.version)
@@ -912,7 +910,7 @@ def publish_release(root, recipe, candidate, output, archive, state, status, det
             shutil.rmtree(root / "releases" / candidate["release"])
         raise
     except DowngradeSkipped as exc:
-        discard_downgrade(root, candidate, state)
+        discard_candidate(root, candidate, state)
         return downgrade_result(*exc.args, candidate["version"])
     except PublishPending as exc:
         prune_releases(root, recipe, output, state, candidate)
@@ -932,6 +930,9 @@ def resume_publication(root, recipe, override, *, previous_versions=0, update_ap
         local = state["version"] if state else "-"
         if not pending:
             return Result("Latest" if state else "Unknown", local)
+        if pending_outside_channel(recipe, pending):
+            discard_candidate(root, pending, state)
+            return Result("Unknown", local, detail="The queued version is outside the selected release channel.")
         result = pending_result(pending, state, "Run Get updates to retry publication.")
         if (result.waiting_for_close or (result.locked_path is not None and file_in_use(result.locked_path))
                 or (result.locked_path is None and result.app_update is None)):
@@ -940,8 +941,9 @@ def resume_publication(root, recipe, override, *, previous_versions=0, update_ap
             return Result("Repair needed", local, detail="Recipe differs from the saved release")
         archive = filename(pending.get("archive", recipe.archive))
         version = pending["version"]
-        if saved_version_is_newer(recipe, state, version):
-            discard_downgrade(root, pending, state)
+        if saved_version_is_newer(recipe, state, version, pending.get("release_type", ""),
+                                  pending.get("published_at", "")):
+            discard_candidate(root, pending, state)
             return downgrade_result(local, version, version)
         output = Output.for_release(root, recipe.versioned_members(version), archive, override, state or pending, version)
         target = result.app_update.package if result.app_update else Path(pending["publication_lock"]["target"])
@@ -957,6 +959,8 @@ def resume_publication(root, recipe, override, *, previous_versions=0, update_ap
 def verify(root, recipe, override):
     state = read_state(root, "current.json")
     pending = read_state(root, "pending.json")
+    if pending_outside_channel(recipe, pending):
+        pending = None
     if not state:
         detail = message("Missing manifest: {path}", path=root / "current.json")
         return pending_result(pending, state, detail) if pending else Result("Repair needed", detail=detail)

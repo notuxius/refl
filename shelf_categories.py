@@ -16,7 +16,7 @@ from shelf_i18n import tr
 from shelf_icons import make_icon, set_button_icon
 from shelf_message import error_detail
 from shelf_paint import show_window, stage_window
-from shelf_theme import category_picker, initial_geometry, style_titlebar
+from shelf_theme import combobox, initial_geometry, style_titlebar
 
 
 MOVE = "Move to category…"
@@ -75,7 +75,7 @@ class CategoryDialog(tk.Toplevel):
         if choices is None:
             field = ttk.Entry(frame, textvariable=self.value, width=38)
         else:
-            field = category_picker(frame, self.value, choices, width=36)
+            field = combobox(frame, textvariable=self.value, values=choices, width=36)
         field.pack(fill="x")
         if choices is not None:
             ttk.Label(frame, text=tr("Leave blank for Uncategorized."), style="Muted.TLabel").pack(anchor="w")

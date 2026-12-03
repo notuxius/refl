@@ -34,7 +34,7 @@ Drag a divider to resize a column. Double-click it to fit the heading and the va
 
 Right-click any column header to show or hide columns in the app list. The menu lists every column in table order. Relf remembers your choices across views and restarts. At least one text column stays visible.
 
-Select **Item icon** in the column menu or **Show item icons** in Options to display the icon column before **Name**. ISO images show a CD icon. For Microsoft Store web installers, Relf looks up the product logo in the background and saves it for offline use. On Windows, Relf reads EXE, MSI, and ZIP icons in the background. If a download recipe specifies the running app’s EXE, Relf tries its icon before the downloaded package. For ZIPs, it tries the extracted app executable, then EXEs inside the archive from the shallowest folder first, then packaged ICO files. For an app without embedded artwork, place a 16 × 16 PNG in the app list’s `icons` subfolder with the same base filename as its recipe. Other rows use the Relf icon.
+Select **Item icon** in the column menu or **Show item icons** in **Settings** to display the icon column before **Name**. ISO images show a CD icon. For Microsoft Store web installers, Relf looks up the product logo in the background and saves it for offline use. On Windows, Relf reads EXE, MSI, and ZIP icons in the background. If a download recipe specifies the running app’s EXE, Relf tries its icon before the downloaded package. For ZIPs, it tries the extracted app executable, then EXEs inside the archive from the shallowest folder first, then packaged ICO files. For an app without embedded artwork, place a 16 × 16 PNG in the app list’s `icons` subfolder with the same base filename as its recipe. Other rows use the Relf icon.
 
 Set `icon_exe` in a download recipe to use the embedded icon from a specific Windows executable. Use a full path, which can contain environment variables such as `%LOCALAPPDATA%`. Relf tries `icon_exe` before the running app’s EXE. The **Running app EXE** setting still controls which process Relf can close during updates.
 
@@ -57,9 +57,9 @@ Right-click an item to choose how much to delete. Each command asks for confirma
 
 Use the button at the top of the sidebar to switch to icons only or restore the labels and counts. Hover over an icon for its label.
 
-Open **Options → Language** at the bottom of the sidebar. The picker shows native and English names for Arabic, Bengali, Simplified Chinese, Egyptian Arabic, English, French, German, Hindi, Indonesian, Japanese, Nigerian Pidgin, Brazilian Portuguese, Russian, Spanish, Ukrainian, and Urdu. The checkmark shows the current language. Select a language to apply it immediately. Relf remembers your choice the next time you open it. English is the default.
+Open **Settings → Language** at the bottom of the sidebar. The picker shows native and English names for Arabic, Bengali, Simplified Chinese, Egyptian Arabic, English, French, German, Hindi, Indonesian, Japanese, Nigerian Pidgin, Brazilian Portuguese, Russian, Spanish, Ukrainian, and Urdu. The checkmark shows the current language. Select a language to apply it immediately. Relf remembers your choice the next time you open it. English is the default.
 
-**Options** also lets you choose an appearance and a palette. Each palette has a **Light** and a **Dark** variant. **System** switches between them with the Windows app color setting. Choose from **OLED mint**, **Pure carbon**, **Soft graphite**, **Blue ink**, **Warm amber**, **Slate mint**, **Orchid**, and **Rosewood**. Changes apply immediately and are saved. The defaults are **System** and **Slate mint**.
+**Settings** also lets you choose an appearance and a palette. Each palette has a **Light** and a **Dark** variant. **System** switches between them with the Windows app color setting. Choose from **OLED mint**, **Pure carbon**, **Soft graphite**, **Blue ink**, **Warm amber**, **Slate mint**, **Orchid**, and **Rosewood**. Changes apply immediately and are saved. The defaults are **System** and **Slate mint**.
 
 Use **Add item** to set up an item from a publisher page or GitHub release. In the **General** tab, choose a unique **Item ID**, such as `my-tool`. Relf uses this ID for the item’s cache and target mapping. If you edit an existing item’s ID here, Relf remembers the old one so downloads and shortcuts keep working.
 
@@ -113,7 +113,7 @@ For ZIPs with selected members, the first member in `extract` is the primary fil
 
 New installations store downloads in `%USERPROFILE%\Downloads\Relf`. On upgrade, Relf keeps using an existing `Downloads\PortableFetch` or `Downloads\ReleaseShelf` folder, in that order, so shortcuts and target mappings keep working. The previous `releaseshelf.py`, `releaseshelf_ui.pyw`, and `portable_fetch.py` launchers still work.
 
-To set the download folder, open **Options → Download folder → Browse…** and select a folder. Restart Relf to use the new location. The CLI reads the same setting from `%LOCALAPPDATA%\Relf\destination.txt`. Use `--dest PATH` to override it for a single launch or command. To update an existing portable executable at its usual path, put a machine-local `targets.json` inside the download folder. For example:
+To set the download folder, open **Settings → Download folder → Browse…** and select a folder. Restart Relf to use the new location. The CLI reads the same setting from `%LOCALAPPDATA%\Relf\destination.txt`. Use `--dest PATH` to override it for a single launch or command. To update an existing portable executable at its usual path, put a machine-local `targets.json` inside the download folder. For example:
 
 ```json
 {
@@ -125,7 +125,7 @@ Set the value to the **actual executable path used by your shortcut**. You can a
 
 To publish to a dedicated app folder with the publisher's original filename, use a target such as `D:\PortableTools\My Tool\{filename}`. Use this form for full-folder archives. Relf publishes the complete package there and **Open app folder** opens that folder.
 
-Choose **Options → App folder → Browse…** and restart Relf to publish apps without a target mapping into their own folders in a separate library. Existing target mappings still point to the locations specified in `targets.json`. On the next **Get updates**, Relf publishes the working files to the selected app folder.
+Choose **Settings → App folder → Browse…** and restart Relf to publish apps without a target mapping into their own folders in a separate library. Existing target mappings still point to the locations specified in `targets.json`. On the next **Get updates**, Relf publishes the working files to the selected app folder.
 
 For an ISO download, a target such as `D:\Images\Example {version}.iso` inserts the publisher version into the saved filename. When a new version is saved, Relf removes the previous ISO for that target if its SHA-256 still matches the manifest.
 
@@ -133,7 +133,7 @@ An update is staged and validated before publication. Relf writes a temporary fi
 
 Relf downloads and verifies updates before checking whether files can be replaced. It refreshes a separate installer while the installed app stays open. Use **Install** to run the new installer. If the installer itself is running, Relf keeps the download ready and shows **Waiting for the app to close** until the installer exits. For portable apps that Relf updates directly, it asks the app to close and reopens it after applying the update. If you select **Close** from the app menu, Relf keeps the download ready for **Install**. **Files in use** means Windows still has a file or folder open. Relf retries when it becomes available. From the command line, close the program using the file and run `fetch` again.
 
-**Options → Previous versions to keep per app** defaults to **1**. Use the up and down arrows or type a number, then click **Save**. Set it to **0** to clear all cached downloads for an app after a successful fetch, including when the app is already up to date. If your App folder is on Google Drive, the published files are stored there through Google Drive for desktop. If a new version changes the published filename, Relf removes the previous managed file when its contents still match the saved checksum.
+**Settings → Previous versions to keep per app** defaults to **1**. Use the up and down arrows or type a number, then click **Save**. Set it to **0** to clear all cached downloads for an app after a successful fetch, including when the app is already up to date. If your App folder is on Google Drive, the published files are stored there through Google Drive for desktop. If a new version changes the published filename, Relf removes the previous managed file when its contents still match the saved checksum.
 
 Older ReleaseShelf manifests are supported. The first fetch with the same recipe and publisher version verifies the saved release and creates the published file. Fetch reports `Updated` when it downloads a fresh copy, `Cached` when it uses a verified saved copy to finish publication, and `Latest` when the files already match.
 
@@ -158,7 +158,13 @@ For a public GitHub repository with release assets, use this recipe shape and su
 }
 ```
 
-Relf reads the latest release, matches the asset name using a case-sensitive glob, and requires exactly one match. It shows the candidate names when selection fails. The downloaded archive keeps the author's filename by default. For versioned archive-only downloads, a local target mapping gives the published copy a fixed path.
+GitHub items default to **Stable only**. In **Edit item → Source**, change **Release channel** to include all prereleases or follow previews, alpha builds, beta builds, or release candidates alongside stable releases. Use **Find releases** to see the versions and matching downloads for the current channel before saving. The app list search also matches installed and available version strings.
+
+For a GitHub recipe, set `release_channel` to `all`, `preview`, `alpha`, `beta`, or `rc` to opt in. Omit it or use `stable` to follow stable releases. The app and CLI use the same saved setting. Relf selects the newest eligible version with a matching asset for an opted-in item. A stable `2.1.0` supersedes `2.1.0-beta.10`. Switching to a channel with an older version keeps the installed version and stops queued versions outside the new channel from publishing.
+
+Relf matches asset names using a case-sensitive glob and requires exactly one match on the selected release. It shows the candidate names when selection fails. The downloaded archive keeps the author's filename by default. For versioned archive-only downloads, a local target mapping gives the published copy a fixed path.
+
+For non-GitHub previews, use the publisher's dedicated preview page or download URL. Set the version pattern or direct-download version source to capture the full preview label, including its suffix. If the publisher page also supplies a checksum, use a pattern that reads it from the same release.
 
 For GitHub branch ZIPs, **Get updates** and **Update all items** also check the repository’s latest published release. Until the first release, the entry keeps its existing branch version. Once a release appears, Relf shows its tag and downloads the source ZIP pinned to the tagged commit. This works for direct branch ZIP links and for publisher entries that read a branch’s commit from the GitHub API and download that repository’s ZIP.
 

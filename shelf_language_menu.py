@@ -1,4 +1,4 @@
-"""Keyboard-accessible, two-column language picker for the Options window."""
+"""Keyboard-accessible, two-column language picker for the Settings window."""
 
 from time import monotonic
 import tkinter as tk

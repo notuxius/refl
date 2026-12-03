@@ -29,7 +29,7 @@ from shelf_checkboxes import header_image
 from shelf_window import RESULT_STATUSES, SUMMARY_STATUSES, WORKING, ShelfWindow, deletion_dialog
 from shelf_i18n import LANGUAGES, catalog, tr
 from shelf_options import read_language
-from shelf_theme import DARK, LIGHT, PALETTES, category_picker, read_appearance
+from shelf_theme import DARK, LIGHT, PALETTES, combobox, read_appearance
 from shelf_update import LATEST_RELEASE, RelfUpdate, RelfUpdateRateLimited, read_cached_release
 from shelf_version import __version__
 
@@ -828,6 +828,7 @@ class DesktopTest(unittest.TestCase):
                 self.assertEqual(options.language_button.winfo_reqheight(), self.ui.more_button.winfo_reqheight())
                 self.assertEqual(read_language(self.ui.language_file), code)
                 self.assertEqual(options.language_heading.cget("text"), tr("Language"))
+                self.assertEqual(options.title(), catalog(code)["Settings"] if code != "en" else "Settings")
                 self.assertEqual(self.ui.page_title.get(), tr("Tracked"))
                 self.assertEqual(self.ui.tree.heading("Name", "text"), tr("Name"))
                 self.assertEqual(self.ui.column_menu.buttons["Item icon"].cget("text"), tr("Item icon"))
@@ -1008,7 +1009,7 @@ class DesktopTest(unittest.TestCase):
 
     def assert_dropdown_join(self, trigger, menu, *, below):
         self.assertTrue(trigger.instate(["selected"]))
-        self.assertEqual(menu.arrow.cget("text"), "▲")
+        self.assertTrue(menu.arrow.instate(["selected"]))
         self.assertTrue(menu.join.winfo_viewable())
         shared_y = trigger.winfo_rooty() + (trigger.winfo_height() - 1 if below else 0)
         self.assertEqual(menu.join.winfo_rooty(), shared_y)
@@ -1723,9 +1724,10 @@ class DesktopTest(unittest.TestCase):
         palette = self.ui.palette
         for menu in (self.ui.more_menu, self.ui.options.language_menu):
             button = menu.master
-            self.assertEqual(menu.arrow.cget("text"), "▼")
-            self.assertEqual(self.ui.style.lookup(menu.arrow.cget("style"), "font"),
-                             self.ui.style.lookup("Treeview.Heading", "font"))
+            arrow_style = menu.arrow.cget("style")
+            self.assertEqual(self.root.tk.splitlist(self.ui.style.lookup(arrow_style, "image")), ("RelfDropdownDown",))
+            self.assertEqual(self.root.tk.splitlist(self.ui.style.lookup(arrow_style, "image", ("selected",))),
+                             ("RelfDropdownUp",))
             style = button.cget("style")
             for state, fill in (((), palette.surface), (("focus",), palette.selection),
                                 (("active",), palette.subtle), (("active", "pressed", "focus"), palette.selection),
@@ -1736,7 +1738,7 @@ class DesktopTest(unittest.TestCase):
                     self.assertEqual(int(lookup(style, "borderwidth", state)), 1)
                     for option in ("background", "lightcolor", "darkcolor"):
                         self.assertEqual(lookup(style, option, state), fill)
-                    self.assertEqual(lookup(menu.arrow.cget("style"), "background", state), fill)
+                    self.assertEqual(lookup(arrow_style, "background", state), fill)
 
     def test_focus_outlines_follow_keyboard_and_mouse_input(self):
         self.root.deiconify()
@@ -1784,8 +1786,8 @@ class DesktopTest(unittest.TestCase):
         self.root.update()
         self.assertTrue(trigger.instate(["focus", "!user1"]))
 
-    def click_header(self, column):
-        tree = self.ui.tree
+    def click_header(self, column, *, tree=None):
+        tree = self.ui.tree if tree is None else tree
         x, y, width, _ = tree.bbox(tree.get_children()[0], column)
         point = {"x": x + width // 2, "y": y // 2}
         tree.event_generate("<ButtonPress-1>", **point)
@@ -1807,13 +1809,18 @@ class DesktopTest(unittest.TestCase):
         tree = self.ui.tree
         alpha, beta, gamma = (str(catalog / f"{app_id}.json") for app_id in ("alpha", "beta", "gamma"))
         self.assertEqual(tree.get_children(), (beta, gamma, alpha))
+        self.assertEqual(tree.heading("Category", "text"), "Category")
+        self.assertEqual(tree.tk.splitlist(tree.heading("Category", "image")), ("RelfSortUp",))
         tree.selection_set(beta)
         self.click_header("Category")
         self.assertEqual(tree.get_children(), (alpha, gamma, beta))
+        self.assertEqual(tree.tk.splitlist(tree.heading("Category", "image")), ("RelfSortDown",))
         self.click_header("Category")
         self.assertEqual(tree.get_children(), (beta, gamma, alpha))
         self.click_header("Name")
         self.assertEqual(tree.get_children(), (gamma, beta, alpha))
+        self.assertEqual(tree.tk.splitlist(tree.heading("Category", "image")), ())
+        self.assertEqual(tree.tk.splitlist(tree.heading("Name", "image")), ("RelfSortUp",))
         self.click_header("Name")
         self.assertEqual(tree.get_children(), (alpha, beta, gamma))
         self.ui.search.set("tool")
@@ -2388,10 +2395,10 @@ class DesktopTest(unittest.TestCase):
         values[tree["columns"].index("Name")] = name
         tree.set_values(row, values)
         caption = "A very long heading " * 10
-        tree.set_caption("Name", caption, " ^")
+        tree.set_caption("Name", caption, image="RelfSortUp")
         x, y, width, height = tree.bbox(row, "Name")
         x += width // 2
-        self.assertEqual(tree.clipped_text_at(x, 5), caption + " ^")
+        self.assertEqual(tree.clipped_text_at(x, 5), caption)
         y += height // 2
         pointer = (tree.winfo_rootx() + x, tree.winfo_rooty() + y)
         with patch.object(tree, "winfo_pointerxy", return_value=pointer):
@@ -2722,7 +2729,7 @@ class DesktopTest(unittest.TestCase):
 
             pointer.return_value = over_button
             button.event_generate("<Enter>")
-            self.assertEqual(hint["text"], tr("Options"))
+            self.assertEqual(hint["text"], "Settings")
             self.assertEqual(hint.winfo_manager(), "place")
 
             pointer.return_value = off_button
@@ -2783,7 +2790,7 @@ class DesktopTest(unittest.TestCase):
     def test_category_picker_shares_one_outline_in_both_directions(self):
         window = tk.Toplevel(self.root)
         window.overrideredirect(True)
-        field = category_picker(window, tk.StringVar(window), tuple(range(12)), width=36)
+        field = combobox(window, values=tuple(range(12)), width=36)
         field.pack()
         call = field.tk.call
         popup = f"{field}.popdown"
@@ -3529,6 +3536,7 @@ class DesktopTest(unittest.TestCase):
                 self.assertEqual(cancel.winfo_height(), save.winfo_height())
 
     def test_details_and_actions_appear_only_in_the_editor(self):
+        self.root.deiconify()
         labels = {"Get updates", "Verify files"}
         for widget in descendants(self.root):
             if widget.winfo_toplevel() != self.root:
@@ -3548,6 +3556,27 @@ class DesktopTest(unittest.TestCase):
         self.assertIn(str(self.dest / "alpha"), detail)
         self.assertIn("Unknown", detail)
         self.assertEqual(str(editor.detail.cget("state")), "disabled")
+
+        find, status = editor.find_releases_button, editor.release_search_status
+        for tab, source, visible in (
+            ("General", "Publisher page", ()),
+            ("Source", "Publisher page", ()),
+            ("Source", "GitHub release", (find, status)),
+            ("Item info", "GitHub release", tuple(editor.buttons.values())),
+            ("Download options", "GitHub release", ()),
+        ):
+            with self.subTest(tab=tab, source=source):
+                tabs.select(next(page for page in tabs.tabs() if tabs.tab(page, "text") == tab))
+                editor.source.set(source)
+                editor.show_source()
+                self.root.update()
+                for control in (find, status, *editor.buttons.values()):
+                    self.assertEqual(bool(control.winfo_viewable()), control in visible)
+                for control in visible:
+                    self.assertLessEqual(right_edge(control), editor.cancel_button.winfo_rootx())
+                    self.assertAlmostEqual(control.winfo_rooty() + control.winfo_height() / 2,
+                                           editor.save_button.winfo_rooty() + editor.save_button.winfo_height() / 2,
+                                           delta=1)
 
     def test_editor_save_and_cancel_share_size_for_long_labels(self):
         self.root.deiconify()
@@ -4710,6 +4739,144 @@ class DesktopTest(unittest.TestCase):
                 self.assertEqual(button.winfo_geometry(), original_geometry)
                 self.assertTrue(button.instate(["!disabled"]))
                 menu.dismiss()
+
+    def test_release_channel_dropdown_follows_light_and_dark_palettes(self):
+        self.root.deiconify()
+        editor = self.edit_selected("Source")
+        editor.source.set("GitHub release")
+        editor.show_source()
+        field = editor.channel_picker
+        popup = f"{field}.popdown"
+        listing = f"{popup}.f.l"
+        call = field.tk.call
+        for mode in ("Light", "Dark"):
+            with self.subTest(mode=mode):
+                self.ui.mode.set(mode)
+                self.ui.refresh_theme()
+                field.focus_force()
+                self.root.update()
+                field.selection_range(0, "end")
+                field.event_generate("<Down>")
+                self.root.update()
+                palette = self.ui.palette
+                self.assertTrue(call("winfo", "viewable", popup))
+                self.assertFalse(field.selection_present())
+                self.assertEqual(call(popup, "cget", "-background"), palette.line)
+                self.assertEqual(call(listing, "cget", "-background"), palette.surface)
+                self.assertEqual(call(listing, "cget", "-foreground"), palette.text)
+                self.assertEqual(call(listing, "cget", "-selectbackground"), palette.selection)
+                self.assertEqual(call(listing, "cget", "-selectforeground"), palette.text)
+                current = field.current()
+                call("event", "generate", listing, "<Down>")
+                call("event", "generate", listing, "<Return>")
+                self.root.update()
+                self.assertEqual(field.current(), current + 1)
+
+    def test_release_results_fit_the_source_tab_with_or_without_a_scrollbar(self):
+        self.root.deiconify()
+        editor = self.edit_selected("Source")
+        editor.source.set("GitHub release")
+        editor.show_source()
+        results, tree = editor.release_results, editor.release_tree
+        results.grid()
+        tree.insert("", "end", values=("v1.0.0", "Stable", "tool.bin"))
+        self.assert_scrollbar_visible(tree, False)
+        source_tab = editor.nametowidget(editor.tabs.select())
+        self.assertEqual(right_edge(results), right_edge(source_tab))
+        self.assertEqual(right_edge(tree), right_edge(results))
+        self.assertEqual(tree.winfo_rootx(), editor.tabs.winfo_rootx() + 1)
+        self.assertEqual(tree.winfo_y(), 1)
+        self.assertEqual(tree.winfo_rooty() + tree.winfo_height(),
+                         editor.tabs.winfo_rooty() + editor.tabs.winfo_height() - 1)
+        for number in range(20):
+            last = tree.insert("", "end", values=(f"v1.0.{number + 1}", "Stable", "tool.bin"))
+        bar = self.assert_scrollbar_visible(tree, True)
+        self.assertEqual(right_edge(tree), bar.winfo_rootx())
+        self.assertEqual(right_edge(bar), right_edge(source_tab))
+        self.assertEqual(right_edge(bar), right_edge(editor.tabs) - 1)
+        self.assertEqual(bar.winfo_rooty() + bar.winfo_height(),
+                         editor.tabs.winfo_rooty() + editor.tabs.winfo_height() - 1)
+        point = {"x": bar.winfo_width() // 2, "y": bar.winfo_height() - 2}
+        bar.event_generate("<ButtonPress-1>", **point)
+        bar.event_generate("<ButtonRelease-1>", **point)
+        self.root.update()
+        self.assertGreater(tree.yview()[0], 0)
+        tree.see(last)
+        self.root.update()
+        self.assertTrue(tree.bbox(last))
+
+    def test_release_results_sort_by_version_and_type(self):
+        self.root.deiconify()
+        editor = self.edit_selected("Source")
+        editor.source.set("GitHub release")
+        editor.show_source()
+        editor.fields["github"].set("owner/tool")
+        editor.fields["asset_pattern"].set("*.bin")
+        editor.channel_picker.set(tr("Include all prereleases"))
+        old, beta_2, beta_10, stable = ("v2.9.0", "v2.10.0-beta.2", "v2.10.0-beta.10", "v2.10.0")
+        asset = {"name": "tool.bin", "browser_download_url": "https://publisher.example/tool.bin"}
+        releases = [{"tag_name": tag, "assets": [asset]} for tag in (beta_10, old, stable, beta_2)]
+        tree = editor.release_tree
+
+        def tags():
+            return tuple(tree.set(row, "version") for row in tree.get_children())
+
+        with patch("fetch_sources.read_page", return_value=json.dumps(releases)):
+            editor.find_releases_button.invoke()
+            self.wait_for(lambda: tree.winfo_viewable())
+            self.assertEqual(tags(), (stable, beta_10, beta_2, old))
+            selected = tree.get_children()[1]
+            tree.selection_set(selected)
+            self.click_header("version", tree=tree)
+            self.assertEqual(tags(), (old, beta_2, beta_10, stable))
+            self.assertEqual(tree.tk.splitlist(tree.heading("version", "image")), ("RelfSortUp",))
+            self.click_header("version", tree=tree)
+            self.assertEqual(tags(), (stable, beta_10, beta_2, old))
+            self.click_header("type", tree=tree)
+            self.assertEqual(tags(), (beta_10, beta_2, stable, old))
+            self.assertEqual(tree.tk.splitlist(tree.heading("version", "image")), ())
+            self.click_header("type", tree=tree)
+            self.assertEqual(tags(), (stable, old, beta_10, beta_2))
+            self.assertEqual(tree.tk.splitlist(tree.heading("type", "image")), ("RelfSortDown",))
+            self.assertEqual(tree.selection(), (selected,))
+            editor.find_releases_button.invoke()
+            self.wait_for(lambda: tree.winfo_viewable())
+            self.assertEqual(tags(), (stable, old, beta_10, beta_2))
+            self.assertIn(stable, editor.release_search_status.full_text)
+
+    def test_find_github_releases_saves_channel_and_app_list_searches_versions(self):
+        first, _ = self.keys
+        editor = self.edit_selected("Source")
+        editor.source.set("GitHub release")
+        editor.show_source()
+        editor.fields["github"].set("owner/tool")
+        editor.fields["asset_pattern"].set("*.bin")
+        self.assertEqual(editor.selected_release_channel(), "stable")
+        editor.channel_picker.set(tr("Stable and beta"))
+        asset = {"name": "tool.bin", "browser_download_url": "https://publisher.example/tool.bin"}
+        tags = ["v2.1.0-beta.5", "v2.1.0-alpha.1", "v2.0.5"]
+        releases = [{"tag_name": tag, "assets": [asset]} for tag in tags]
+        with patch("fetch_sources.read_page", return_value=json.dumps(releases)) as lookup:
+            editor.find_releases_button.invoke()
+            self.wait_for(lambda: bool(editor.release_tree.get_children()))
+            rows = [editor.release_tree.item(row, "values") for row in editor.release_tree.get_children()]
+            self.assertEqual(rows, [(tags[0], "Beta", "tool.bin"), (tags[2], "Stable", "tool.bin")])
+            self.assertIn(tags[0], editor.release_search_status.full_text)
+            lookup.assert_called_once()
+        self.assertNotIn("release_channel", json.loads(Path(first).read_text()))
+        editor.save()
+        self.assertEqual(json.loads(Path(first).read_text())["release_channel"], "beta")
+        self.assertEqual(self.edit_selected("Source").selected_release_channel(), "beta")
+        self.ui.editor.destroy()
+        editor = self.edit_selected("Item info")
+        with (patch("fetch_sources.read_page", return_value=json.dumps(releases)),
+              patch("fetch_sources.open_url", side_effect=download_fixture)):
+            self.click(editor.buttons["fetch"])
+        self.assertEqual(self.ui.results[first].status, "Updated", self.ui.results[first].detail)
+        editor.destroy()
+        self.assertEqual(self.ui.results[first].available, tags[0])
+        self.ui.search.set("2.1.0-beta")
+        self.assertEqual(self.ui.tree.get_children(), (first,))
 
     def test_search_by_display_name_and_id_keeps_catalog_wide_update(self):
         editor = self.edit_selected()
