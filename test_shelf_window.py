@@ -275,9 +275,20 @@ class DesktopTest(unittest.TestCase):
             "version": "1", "release": "a" * 32, "sha256": {}, "published": {"path": str(package)},
         }))
         self.ui.tree.selection_set(first)
-        with patch("shelf_window.os.startfile", create=True) as launch:
+        with (patch("shelf_window.os.startfile", create=True) as launch,
+              patch("shelf_window.STATUS_NOTICE_MS", 0)):
             self.right_click_app(second).buttons["Install"].invoke()
             launch.assert_called_once_with(package, cwd=package.parent)
+            self.assertEqual(self.ui.status.get(), f"Started {package.name}")
+            self.root.update()
+            self.assertEqual(self.ui.status.get(), "")
+
+            self.ui.open_installer(second)
+            launch.side_effect = OSError("Launch failed")
+            self.ui.open_installer(second)
+            self.root.update()
+            self.assertEqual(self.ui.status.get(), "Launch failed")
+
             self.assertTrue(self.right_click_app(first).buttons["Install"].instate(["disabled"]))
             self.ui.app_menu.dismiss()
             package.unlink()

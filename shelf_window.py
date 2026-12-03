@@ -74,6 +74,7 @@ SUMMARY_STATUSES = ("Updated", "Cached", "Latest", "Verified", "Applied",
                     "Partially applied", "Update available", "Pending", WAITING_FOR_CLOSE, FILES_IN_USE,
                     DOWNGRADE_SKIPPED, "Repair needed", "Error")
 PUBLICATION_RETRY_MS = 2000
+STATUS_NOTICE_MS = 5000
 COLUMN_WIDTHS = {"Name": 126, "Category": 100, "Local version": 94,
                  "Available version": 115, "Status": 108, "Source": 110}
 MIN_COLUMN_WIDTH = 80
@@ -1315,6 +1316,7 @@ class ShelfWindow:
     def build_footer(self):
         self.status = tk.StringVar(self.root)
         self.status_message = ""
+        self.status_clear_timer = None
         ttk.Frame(self.root, height=1, style="Line.TFrame").grid(row=1, column=0, sticky="ew")
         footer = ttk.Frame(self.root, style="Surface.TFrame", padding=(18, 0, 0, 0))
         footer.grid(row=2, column=0, sticky="ew")
@@ -1344,9 +1346,18 @@ class ShelfWindow:
         status_label.grid(row=0, column=2, sticky="ew")
         self.status.trace_add("write", lambda *_: status_label.set_text(self.status.get()))
 
-    def set_status(self, template, **values):
+    def set_status(self, template, *, transient=False, **values):
+        if self.status_clear_timer is not None:
+            self.root.after_cancel(self.status_clear_timer)
+            self.status_clear_timer = None
         self.status_message = message(template, **values)
         self.status.set(tr(self.status_message))
+        if transient:
+            self.status_clear_timer = self.root.after(STATUS_NOTICE_MS, self.clear_status)
+
+    def clear_status(self):
+        self.status_clear_timer = None
+        self.set_status("")
 
     def run_relf_update_task(self, task, finish, *, on_progress=None):
         events = Queue()
@@ -1597,6 +1608,9 @@ class ShelfWindow:
     def on_destroy(self, event):
         if event.widget is not self.root:
             return
+        if self.status_clear_timer is not None:
+            self.root.after_cancel(self.status_clear_timer)
+            self.status_clear_timer = None
         if self.theme_timer is not None:
             self.root.after_cancel(self.theme_timer)
             self.theme_timer = None
@@ -2205,10 +2219,10 @@ class ShelfWindow:
                         self.installing.add(key)
                         Thread(target=install).start()
                         self.root.after(150, self.finish_install, key, finished)
-                        self.set_status("Started {name}", name=path.name)
+                        self.set_status("Started {name}", name=path.name, transient=True)
                         return
                 os.startfile(path, cwd=path.parent)
-                self.set_status("Started {name}", name=path.name)
+                self.set_status("Started {name}", name=path.name, transient=True)
             elif fetch_missing and isinstance(job, Recipe) and not updates_disabled(job):
                 self.start("fetch", key=key, install=True)
             elif path:
