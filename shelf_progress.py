@@ -4,13 +4,13 @@ from tkinter import ttk
 
 
 class DownloadProgress(ttk.Frame):
-    def __init__(self, parent):
+    def __init__(self, parent, *, label_style="Small.TLabel"):
         super().__init__(parent, style="Surface.TFrame")
         self.columnconfigure(0, weight=1)
         self.bar = ttk.Progressbar(self, length=140, maximum=100,
                                    style="Download.Horizontal.TProgressbar")
         self.bar.grid(row=0, column=0, sticky="ew")
-        self.percent = ttk.Label(self, width=5, anchor="e", style="Small.TLabel")
+        self.percent = ttk.Label(self, width=5, anchor="e", style=label_style)
         self.percent.grid(row=0, column=1, padx=(6, 0))
 
     def update_progress(self, received, total):

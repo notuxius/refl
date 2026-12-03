@@ -473,6 +473,7 @@ def style_widgets(s, p):
     s.map("Search.Command.TButton", background=[("alternate", "!focus", "!pressed", "!active", p.selection)])
     style_editor_tabs(s, p)
     s.configure("Small.TLabel", background=p.surface, foreground=p.muted, font=("Segoe UI", 9))
+    s.configure("Footer.TLabel", background=p.surface, foreground=p.text, font=("Segoe UI Semibold", 9))
     progress_fill = p.tab_indicator or p.accent
     s.configure("Download.Horizontal.TProgressbar", background=progress_fill, troughcolor=p.subtle,
                 bordercolor=p.line, lightcolor=progress_fill, darkcolor=progress_fill, thickness=8)
@@ -495,7 +496,7 @@ def style_widgets(s, p):
     s.configure("Command.TButton", width=-1, background=p.surface, space=6, padding=(8, 7))
     s.map("Command.TButton", background=[("disabled", p.surface), ("pressed", p.selection),
                                          ("focus", p.line), ("active", p.subtle)], foreground=[("disabled", p.muted)])
-    s.configure("Footer.Command.TButton", font=s.lookup("Small.TLabel", "font"))
+    s.configure("Footer.Command.TButton", font=s.lookup("Footer.TLabel", "font"))
     s.layout("AppMenu.TButton", flat_button)
     s.configure("AppMenu.TButton", anchor="w", width=-1, padding=(11, 7, 22, 7), space=10,
                 background=p.surface, foreground=p.text)

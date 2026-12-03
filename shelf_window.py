@@ -496,7 +496,7 @@ class ShelfWindow:
         self.build_footer()
         self.captions = {widget: str(widget.cget("text")) for widget in (
             self.search_clear, self.reset_search_button,
-            self.add_button, self.edit_button, self.more_button)}
+            self.add_button, self.edit_button, self.more_button, self.relf_refresh_button)}
         self.search.trace_add("write", self.search_changed)
         self.view.trace_add("write", self.view_changed)
         root.bind("<Control-f>", self.focus_search)
@@ -1319,10 +1319,10 @@ class ShelfWindow:
         footer = ttk.Frame(self.root, style="Surface.TFrame", padding=(18, 0, 0, 0))
         footer.grid(row=2, column=0, sticky="ew")
         footer.columnconfigure(2, weight=1)
-        self.count = ttk.Label(footer, style="Small.TLabel")
+        self.count = ttk.Label(footer, style="Footer.TLabel")
         self.count.grid(row=0, column=0, pady=6)
-        ttk.Label(footer, text="·", style="Small.TLabel").grid(row=0, column=1, padx=7)
-        self.download_progress = DownloadProgress(footer)
+        ttk.Label(footer, text="·", style="Footer.TLabel").grid(row=0, column=1, padx=7)
+        self.download_progress = DownloadProgress(footer, label_style="Footer.TLabel")
         self.download_progress.grid(row=0, column=3, padx=(12, 0))
         self.download_progress.grid_remove()
         self.relf_update_button = ttk.Button(footer, text=tr("Relf update available"),
@@ -1332,14 +1332,15 @@ class ShelfWindow:
         self.relf_update_button.grid(row=0, column=4, padx=(12, 0))
         self.relf_update_button.grid_remove()
         refresh = self.relf_refresh_button = ttk.Button(
-            footer, text="↻", style="Footer.Command.TButton", padding=(7, 4),
+            footer, text=CHECK_RELF_UPDATES, style="Footer.Command.TButton", compound="image",
             command=self.check_relf_updates)
+        self.icon_widgets[refresh] = ("reload", "text", 16)
         refresh.grid(row=0, column=5, padx=(8, 2))
         refresh.bind("<Return>", lambda _: refresh.invoke())
         FullTextTooltip(refresh, lambda _x, _y: tr(CHECK_RELF_UPDATES))
-        ttk.Label(footer, text=f"v{__version__}", style="Small.TLabel").grid(row=0, column=6)
+        ttk.Label(footer, text=f"v{__version__}", style="Footer.TLabel").grid(row=0, column=6)
         ttk.Sizegrip(footer).grid(row=0, column=7, padx=(4, 0), sticky="se")
-        status_label = FittedLabel(footer, anchor="w", style="Small.TLabel")
+        status_label = FittedLabel(footer, anchor="w", style="Footer.TLabel")
         status_label.grid(row=0, column=2, sticky="ew")
         self.status.trace_add("write", lambda *_: status_label.set_text(self.status.get()))
 

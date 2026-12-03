@@ -4243,9 +4243,12 @@ class DesktopTest(unittest.TestCase):
         installed = next(label for label in refresh.master.winfo_children()
                          if isinstance(label, ttk.Label) and label.cget("text") == f"v{__version__}")
         self.assertTrue(refresh.winfo_ismapped())
-        self.assertEqual(refresh.cget("text"), "↻")
-        self.assertEqual(self.ui.style.lookup(refresh.cget("style"), "font"),
-                         self.ui.style.lookup(installed.cget("style"), "font"))
+        self.assertEqual(refresh.cget("text"), tr("Check for Relf updates"))
+        self.assertEqual(str(refresh.cget("compound")), "image")
+        self.assertEqual(self.ui.images[refresh][0].width(), self.ui.images[notice][0].width())
+        for label in (self.ui.count, installed, self.ui.download_progress.percent):
+            self.assertEqual(self.ui.style.lookup(label.cget("style"), "font"),
+                             self.ui.style.lookup(notice.cget("style"), "font"))
         self.assertFalse(notice.winfo_ismapped())
         self.assertEqual(installed.winfo_x() - refresh.winfo_x() - refresh.winfo_width(), 2)
 
