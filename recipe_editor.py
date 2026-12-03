@@ -119,7 +119,7 @@ def save_recipe(catalog, data, path, original):
 
 class RecipeEditor(tk.Toplevel):
     def __init__(self, parent, catalog, path, palette, on_saved, *, on_action=None, categories=(),
-                 get_app_folder=None):
+                 get_app_folder=None, item_name=None):
         self.original = path.read_bytes() if path is not None else None
         self.data = {}
         raw = None
@@ -134,7 +134,7 @@ class RecipeEditor(tk.Toplevel):
         stage_window(self)
         self.catalog, self.path, self.on_saved = catalog, path, on_saved
         self.on_action = on_action
-        self.title(tr("Edit item" if path else "Add item"))
+        self.title(tr("Add item") if item_name is None else f"{tr('Edit item')} — {item_name}")
         self.transient(parent)
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
@@ -386,7 +386,8 @@ class RecipeEditor(tk.Toplevel):
         self.release_channel = tk.StringVar(self)
         self.channel_picker = combobox(form, state="readonly", textvariable=self.release_channel,
                                        values=tuple(tr(label) for label in RELEASE_CHANNELS.values()))
-        self.channel_picker.current(tuple(RELEASE_CHANNELS).index(self.data.get("release_channel", "stable")))
+        default_channel = "stable" if "github" in self.data else "all"
+        self.channel_picker.current(tuple(RELEASE_CHANNELS).index(self.data.get("release_channel", default_channel)))
         self.channel_picker.grid(row=3, column=1, sticky="ew", pady=5)
 
         find = self.add_footer_actions(group)
@@ -399,7 +400,7 @@ class RecipeEditor(tk.Toplevel):
         self.release_results = ttk.Frame(group, style="Line.TFrame", padding=(0, 1, 0, 0))
         self.release_results.grid(row=1, column=0, sticky="nsew")
         group.rowconfigure(1, weight=1)
-        self.release_sort = None
+        self.release_sort = "version", True
         self.release_version_rank = {}
         self.release_tree = ttk.Treeview(self.release_results, columns=("version", "type", "download"),
                                          show="headings", height=5)
@@ -507,8 +508,6 @@ class RecipeEditor(tk.Toplevel):
         self.apply_release_sort()
 
     def apply_release_sort(self):
-        if self.release_sort is None:
-            return
         column, descending = self.release_sort
         tree = self.release_tree
 

@@ -115,12 +115,12 @@ class CheckedRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, source_url(newurl))
 
 
-def open_url(url, *, method=None, data=None, headers=None):
+def open_url(url, *, method=None, data=None, headers=None, timeout=30):
     request = Request(source_url(url), headers={"User-Agent": f"Relf/{__version__}", **(headers or {})},
                       method=method, data=data)
     opener = build_opener(CheckedRedirect())
     if urlsplit(url).hostname != "api.github.com":
-        return opener.open(request, timeout=30)
+        return opener.open(request, timeout=timeout)
     while True:
         check_canceled()
         if delay := github_wait_seconds():
@@ -129,7 +129,7 @@ def open_url(url, *, method=None, data=None, headers=None):
             wait_cancellable(delay)
             continue
         try:
-            response = opener.open(request, timeout=30)
+            response = opener.open(request, timeout=timeout)
         except HTTPError as exc:
             if exc.code not in (403, 429) or not record_github_limit(exc.headers or {}, rejected=True):
                 raise

@@ -1,4 +1,6 @@
+import os
 from pathlib import Path
+import re
 from runpy import run_path
 
 from PyInstaller.utils.win32.versioninfo import (
@@ -20,10 +22,19 @@ metadata = VSVersionInfo(
     ])]), VarFileInfo([VarStruct('Translation', [0x0409, 1200])])],
 )
 
-app = Analysis([str(root / 'relf_ui.pyw')], datas=[
+data = [
     (str(root / 'assets'), 'assets'), (str(root / 'locales' / '*.json'), 'locales'),
     (str(root / 'replace_relf.ps1'), '.'),
-])
+]
+topic = os.environ.get('RELF_UPDATE_TOPIC')
+if topic:
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', topic):
+        raise ValueError('RELF_UPDATE_TOPIC must be an ntfy topic name')
+    topic_file = Path(workpath) / 'relf-update-topic.txt'
+    topic_file.write_text(topic, encoding='utf-8')
+    data.append((str(topic_file), '.'))
+
+app = Analysis([str(root / 'relf_ui.pyw')], datas=data)
 exe = EXE(
     PYZ(app.pure), app.scripts, app.binaries, app.datas, [],
     name='Relf', console=False, icon=str(root / 'assets' / 'relf.ico'), version=metadata,

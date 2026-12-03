@@ -33,11 +33,21 @@ jobs:
           if ($env:RELEASE_TAG -cne "v$version") { throw "Tag must match shelf_version.py" }
           $notes = Get-Content -LiteralPath "release-notes/$env:RELEASE_TAG.md" -Raw -ErrorAction Stop
           if ([string]::IsNullOrWhiteSpace($notes)) { throw "Release notes are empty for $env:GITHUB_REF_NAME" }
+      - name: Check update announcement configuration
+        env:
+          RELF_UPDATE_TOPIC: ${{ vars.RELF_UPDATE_TOPIC }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+        run: |
+          if ($env:RELF_UPDATE_TOPIC -and -not $env:NTFY_TOKEN) {
+            throw 'Set the NTFY_TOKEN secret when RELF_UPDATE_TOPIC is configured.'
+          }
       - name: Run tests
         run: python run_tests.py
       - name: Install PyInstaller
         run: python -m pip install pyinstaller==6.22.3
       - name: Build executable
+        env:
+          RELF_UPDATE_TOPIC: ${{ vars.RELF_UPDATE_TOPIC }}
         run: python -m PyInstaller --noconfirm Relf.spec
       - name: Push release tag
         if: github.event_name == 'workflow_dispatch'
@@ -46,3 +56,40 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$env:RELEASE_TAG" "dist/Relf.exe" --verify-tag --notes-file "release-notes/$env:RELEASE_TAG.md" --title "Relf $env:RELEASE_TAG"
+
+  announce:
+    name: Announce published update
+    needs: release
+    if: vars.RELF_UPDATE_TOPIC != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verify public release and send its version
+        shell: bash
+        env:
+          RELF_UPDATE_TOPIC: ${{ vars.RELF_UPDATE_TOPIC }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+        run: |
+          ready() {
+            curl --fail --silent --show-error --max-time 15 \
+              --header 'Cache-Control: no-cache' \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" |
+              jq -e --arg tag "$RELEASE_TAG" '
+                .tag_name == $tag and .draft == false and .prerelease == false and
+                ([.assets[] | select(.name == "Relf.exe" and .state == "uploaded")] |
+                  length == 1 and .[0].size > 0 and
+                  (.[0].digest // "" | test("^sha256:[0-9a-fA-F]{64}$")))
+              ' >/dev/null
+          }
+          for delay in 0 2 5; do
+            sleep "$delay"
+            if ready; then
+              curl --fail --silent --show-error --retry 3 --max-time 15 --output /dev/null \
+                --header "Authorization: Bearer $NTFY_TOKEN" \
+                --data-binary "$RELEASE_TAG" "https://ntfy.sh/$RELF_UPDATE_TOPIC"
+              exit 0
+            fi
+          done
+          echo "::error::GitHub does not list $RELEASE_TAG as the latest stable release with a verified Relf.exe asset."
+          exit 1

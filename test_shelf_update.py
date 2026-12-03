@@ -8,17 +8,48 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from threading import Event
 from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 
 from fetch_sources import GitHubRateLimited
-from shelf_update import (LATEST_RELEASE, RELEASE_DOWNLOAD, RelfUpdate, RelfUpdateRateLimited, check_for_update,
-                          download_update, install_update, read_cached_release, stage_update, start_update_helper)
+from shelf_update import (LATEST_RELEASE, NTFY_URL, RELEASE_DOWNLOAD, RelfUpdate, RelfUpdateRateLimited, check_for_update,
+                          download_update, install_update, listen_for_relf_releases, read_cached_release,
+                          stage_update, start_update_helper)
 
 
 class UpdateTest(unittest.TestCase):
+    def test_release_feed_filters_messages_and_reconnects(self):
+        first = io.BytesIO(
+            b'{"topic":"relf-test","event":"open"}\n'
+            b'{"topic":"relf-test","event":"keepalive"}\n'
+            b'invalid JSON\n'
+            b'{"topic":"unrelated","event":"message","message":"v2.0.0"}\n'
+            b'{"topic":"relf-test","event":"message","message":"v1.0.0-rc.1"}\n'
+            b'{"topic":"relf-test","event":"message","message":"v0.9.0"}\n'
+            b'{"topic":"relf-test","event":"message","message":"v1.0.0"}\n'
+        )
+        second = io.BytesIO(b'{"topic":"relf-test","event":"open"}\n')
+        stopped = Event()
+        notifications = []
+
+        def notify(version):
+            notifications.append(version)
+            if len(notifications) == 3:
+                stopped.set()
+
+        with (patch("shelf_update.__version__", "0.9.0"),
+              patch("shelf_update.open_url", side_effect=[OSError("Offline"), first, second]) as connect,
+              patch.object(stopped, "wait", side_effect=lambda _delay: stopped.is_set())):
+            listen_for_relf_releases("relf-test", notify, stopped)
+
+        self.assertEqual(notifications, [None, "1.0.0", None])
+        self.assertEqual(connect.call_count, 3)
+        connect.assert_called_with(f"{NTFY_URL}/relf-test/json", timeout=75)
+        self.assertTrue(first.closed and second.closed)
+
     def test_only_newer_stable_release_with_verified_executable_is_offered(self):
         checksum = "a" * 64
         release = {"tag_name": "v0.10.0", "body": "- Release notes",

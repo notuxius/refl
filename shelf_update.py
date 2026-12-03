@@ -4,9 +4,11 @@ from base64 import b64encode
 from contextlib import suppress
 from dataclasses import dataclass
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
+from random import uniform
 import re
 import subprocess
 import sys
@@ -24,6 +26,7 @@ from shelf_version import __version__
 
 LATEST_RELEASE = "https://api.github.com/repos/notuxius/refl/releases/latest"
 RELEASE_DOWNLOAD = "https://github.com/notuxius/refl/releases/download"
+NTFY_URL = "https://ntfy.sh"
 EXE_NAME = "Relf.exe"
 RELF_VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 
@@ -41,8 +44,61 @@ class RelfUpdate:
     checksum: str
 
 
-def is_newer_version(version):
-    return tuple(map(int, version.split("."))) > tuple(map(int, __version__.split(".")))
+def is_newer_version(version, current=None):
+    if current is None:
+        current = __version__
+    return tuple(map(int, version.split("."))) > tuple(map(int, current.split(".")))
+
+
+def version_from_tag(tag):
+    if isinstance(tag, str) and len(tag) <= 64 and tag.startswith("v") and RELF_VERSION.fullmatch(tag[1:]):
+        return tag[1:]
+
+
+def relf_update_topic():
+    path = Path(__file__).with_name("relf-update-topic.txt")
+    with suppress(OSError, UnicodeError):
+        topic = path.read_text(encoding="utf-8").strip()
+        if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", topic):
+            return topic
+
+
+def listen_for_relf_releases(topic, notify, stopped):
+    """Send None when the feed opens and a version when a newer tag arrives."""
+    url = f"{NTFY_URL}/{topic}/json"
+    delay = 1
+    while not stopped.is_set():
+        started = monotonic()
+        try:
+            # ntfy sends a keepalive every 45 seconds, including when no release is pending.
+            with open_url(url, timeout=75) as response:
+                opened = False
+                while not stopped.is_set():
+                    line = response.readline(8192)
+                    if not line.endswith(b"\n"):
+                        break
+                    try:
+                        event = json.loads(line)
+                    except (ValueError, RecursionError):
+                        continue
+                    if not isinstance(event, dict) or event.get("topic") != topic:
+                        continue
+                    if event.get("event") == "open" and not opened:
+                        opened = True
+                        notify(None)
+                    if event.get("event") == "message":
+                        version = version_from_tag(event.get("message"))
+                        if version and is_newer_version(version):
+                            notify(version)
+        except HTTPError as exc:
+            exc.close()
+        except (OSError, HTTPException):
+            pass
+        if monotonic() - started >= 60:
+            delay = 1
+        if stopped.wait(delay * uniform(0.8, 1.2)):
+            return
+        delay = min(delay * 2, 60)
 
 
 def checked_update(version, notes, size, checksum):
@@ -93,10 +149,9 @@ def check_for_update():
         defer_github_checks.reset(token)
     if release.get("draft") or release.get("prerelease"):
         return None, None
-    tag = release["tag_name"]
-    if not isinstance(tag, str) or not tag.startswith("v") or not RELF_VERSION.fullmatch(tag[1:]):
+    version = version_from_tag(release["tag_name"])
+    if version is None:
         raise ValueError("The GitHub release has an invalid Relf version.")
-    version = tag[1:]
     if not is_newer_version(version):
         return version, None
     assets = [asset for asset in release["assets"]

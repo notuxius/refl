@@ -54,7 +54,8 @@ from shelf_theme import (ARROW_DOWN, ARROW_UP, NAV_ICON_INSET, PALETTES, SORT_CH
                         initial_geometry, preference_path, read_appearance, style_titlebar, style_widgets, system_mode,
                         work_area, write_appearance, write_preference)
 from shelf_update import (EXE_NAME, RelfUpdateRateLimited, check_for_update, discard_update, finish_relaunch,
-                          install_update, read_cached_release, relf_executable, stage_update)
+                          install_update, is_newer_version, listen_for_relf_releases, read_cached_release,
+                          relf_executable, relf_update_topic, stage_update)
 from shelf_version import __version__
 
 
@@ -411,6 +412,8 @@ class ShelfWindow:
         self.relf_check_warning = ""
         self.relf_pending = self.relf_staging = None
         self.relf_update_cancel = Event()
+        self.relf_announcements = Queue()
+        self.relf_feed_stopped = Event()
         root.title("Relf")
         if sys.platform == "win32":
             root.iconbitmap(default=str(ASSETS / "relf.ico"))
@@ -1380,6 +1383,33 @@ class ShelfWindow:
         self.relf_update_timer = self.root.after(50, poll)
         return result
 
+    def start_relf_update_checks(self):
+        if relf_executable() is None:
+            return
+        topic = relf_update_topic()
+        if topic is None:
+            self.check_relf_updates_periodically()
+            return
+        self.relf_announcements.put(None)
+        Thread(target=listen_for_relf_releases, args=(topic, self.relf_announcements.put, self.relf_feed_stopped),
+               daemon=True).start()
+        self.relf_check_timer = self.root.after(500, self.poll_relf_announcements)
+
+    def poll_relf_announcements(self):
+        if not (self.busy or self.relf_checking or self.relf_dialog is not None):
+            pending_version = self.relf_pending[0].version if self.relf_pending is not None else __version__
+            check = False
+            while True:
+                try:
+                    version = self.relf_announcements.get_nowait()
+                except Empty:
+                    break
+                if version is None or is_newer_version(version, pending_version):
+                    check = True
+            if check:
+                self.check_relf_updates(manual=False)
+        self.relf_check_timer = self.root.after(500, self.poll_relf_announcements)
+
     def check_relf_updates_periodically(self):
         if relf_executable() is None:
             return
@@ -1584,6 +1614,7 @@ class ShelfWindow:
         if self.relf_check_timer is not None:
             self.root.after_cancel(self.relf_check_timer)
             self.relf_check_timer = None
+        self.relf_feed_stopped.set()
         self.relf_update_cancel.set()
         if self.relf_staging is not None:
             def discard_staged_result(result):
@@ -2335,6 +2366,7 @@ class ShelfWindow:
             return
         try:
             on_action = None
+            item_name = None
             if path is not None:
                 # The editor reads the recipe from disk. Use the same catalog for its actions.
                 self.reload(keep_results=True)
@@ -2342,6 +2374,7 @@ class ShelfWindow:
                 if key not in self.jobs:
                     self.set_status("Item is no longer in the app list: {filename}", filename=path.name)
                     return
+                item_name = self.name(key)
                 if isinstance(self.jobs[key], Recipe):
                     on_action = lambda action: self.start(action, key=key)
             if isinstance(self.jobs.get(str(path)), Checklist):
@@ -2350,7 +2383,8 @@ class ShelfWindow:
             else:
                 self.editor = RecipeEditor(self.root, self.catalog, path, self.palette, self.recipe_saved,
                                            on_action=on_action, categories=self.category_choices(),
-                                           get_app_folder=lambda: self.app_folder(self.jobs[str(path)]))
+                                           get_app_folder=lambda: self.app_folder(self.jobs[str(path)]),
+                                           item_name=item_name)
             self.editor.bind("<Destroy>", self.editor_closed, add="+")
             if path is not None:
                 self.update_app_info(str(path))
@@ -2964,5 +2998,5 @@ def main():
             window.set_status("Could not update Relf: {error}", error=failure)
     except OSError as exc:
         window.set_status("Could not confirm the Relf update: {error}", error=error_detail(exc))
-    window.check_relf_updates_periodically()
+    window.start_relf_update_checks()
     root.mainloop()

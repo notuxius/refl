@@ -841,7 +841,7 @@ class DesktopTest(unittest.TestCase):
         options.destroy()
         self.ui.edit_button.invoke()
         editor = self.ui.editor
-        self.assertEqual(editor.title(), tr("Edit item"))
+        self.assertEqual(editor.title(), f"{tr('Edit item')} — beta")
         self.assertEqual(editor.fields["id"].get(), "beta")
         self.assertIn(tr("Missing manifest: {path}", path=self.dest / "beta" / "current.json"),
                       editor.detail.get("1.0", "end"))
@@ -4543,12 +4543,59 @@ class DesktopTest(unittest.TestCase):
             finally:
                 response.resume.set()
 
+    def test_relf_push_defers_while_busy_and_ignores_already_staged_versions(self):
+        executable = self.dest.parent / "Relf.exe"
+        release = RelfUpdate("1.0.0", "", 8, "a" * 64)
+        stage = executable.parent / "stage"
+        stage.mkdir()
+        (stage / "Relf.exe").write_bytes(b"download")
+        listening = Event()
+        feeds = []
+
+        def listen(topic, notify, stopped):
+            feeds.append((topic, notify, stopped))
+            listening.set()
+
+        with (patch("shelf_window.relf_executable", return_value=executable),
+              patch("shelf_window.relf_update_topic", return_value="relf-test"),
+              patch("shelf_window.listen_for_relf_releases", side_effect=listen),
+              patch("shelf_window.check_for_update", side_effect=[
+                  (__version__, None), (release.version, release), (release.version, release),
+              ]) as check,
+              patch("shelf_window.stage_update", return_value=stage) as download):
+            self.ui.start_relf_update_checks()
+            self.wait_for(lambda: listening.is_set() and check.call_count == 1 and not self.ui.relf_checking)
+            topic, notify, stopped = feeds[0]
+            self.assertEqual(topic, "relf-test")
+            self.ui.busy = True
+            notify(release.version)
+            self.root.after_cancel(self.ui.relf_check_timer)
+            self.ui.poll_relf_announcements()
+            check.assert_called_once_with()
+            self.assertFalse(self.ui.relf_announcements.empty())
+
+            self.ui.busy = False
+            self.wait_for(lambda: self.ui.relf_update_button.winfo_manager() == "grid")
+            notify(release.version)
+            self.wait_for(self.ui.relf_announcements.empty)
+            self.assertEqual(check.call_count, 2)
+
+            notify(None)
+            self.wait_for(lambda: check.call_count == 3 and not self.ui.relf_checking)
+            download.assert_called_once()
+            self.assertEqual(self.ui.relf_pending, (release, stage))
+            close_event = tk.Event()
+            close_event.widget = self.root
+            self.ui.on_destroy(close_event)
+            self.assertTrue(stopped.is_set())
+
     def test_relf_checks_again_after_one_day_and_defers_while_busy(self):
         executable = self.dest.parent / "Relf.exe"
         with (patch("shelf_window.relf_executable", return_value=executable),
+              patch("shelf_window.relf_update_topic", return_value=None),
               patch("shelf_window.check_for_update", return_value=("0.45.0", None)) as check,
               patch.object(self.root, "after", wraps=self.root.after) as schedule):
-            self.ui.check_relf_updates_periodically()
+            self.ui.start_relf_update_checks()
             self.wait_for(lambda: not self.ui.relf_checking)
             check.assert_called_once_with()
             scheduled = schedule.call_args_list[1].args
@@ -4807,12 +4854,9 @@ class DesktopTest(unittest.TestCase):
 
     def test_release_results_sort_by_version_and_type(self):
         self.root.deiconify()
+        Path(self.keys[0]).write_text(json.dumps({"id": "alpha", "github": "owner/tool", "asset_pattern": "*.bin"}))
         editor = self.edit_selected("Source")
-        editor.source.set("GitHub release")
-        editor.show_source()
-        editor.fields["github"].set("owner/tool")
-        editor.fields["asset_pattern"].set("*.bin")
-        editor.channel_picker.set(tr("Include all prereleases"))
+        self.assertEqual(editor.selected_release_channel(), "stable")
         old, beta_2, beta_10, stable = ("v2.9.0", "v2.10.0-beta.2", "v2.10.0-beta.10", "v2.10.0")
         asset = {"name": "tool.bin", "browser_download_url": "https://publisher.example/tool.bin"}
         releases = [{"tag_name": tag, "assets": [asset]} for tag in (beta_10, old, stable, beta_2)]
@@ -4821,7 +4865,18 @@ class DesktopTest(unittest.TestCase):
         def tags():
             return tuple(tree.set(row, "version") for row in tree.get_children())
 
-        with patch("fetch_sources.read_page", return_value=json.dumps(releases)):
+        def read_releases(url):
+            latest = {"tag_name": old, "assets": [asset]}
+            return json.dumps(latest if url.endswith("/releases/latest") else releases)
+
+        with patch("fetch_sources.read_page", side_effect=read_releases):
+            editor.find_releases_button.invoke()
+            self.wait_for(lambda: tree.winfo_viewable())
+            self.assertEqual(tags(), (stable, old))
+            self.assertEqual(tree.tk.splitlist(tree.heading("version", "image")), ("RelfSortDown",))
+            self.assertIn(old, editor.release_search_status.full_text)
+
+            editor.channel_picker.set(tr("Include all prereleases"))
             editor.find_releases_button.invoke()
             self.wait_for(lambda: tree.winfo_viewable())
             self.assertEqual(tags(), (stable, beta_10, beta_2, old))
@@ -4851,7 +4906,7 @@ class DesktopTest(unittest.TestCase):
         editor.show_source()
         editor.fields["github"].set("owner/tool")
         editor.fields["asset_pattern"].set("*.bin")
-        self.assertEqual(editor.selected_release_channel(), "stable")
+        self.assertEqual(editor.selected_release_channel(), "all")
         editor.channel_picker.set(tr("Stable and beta"))
         asset = {"name": "tool.bin", "browser_download_url": "https://publisher.example/tool.bin"}
         tags = ["v2.1.0-beta.5", "v2.1.0-alpha.1", "v2.0.5"]
@@ -5404,6 +5459,7 @@ class DesktopTest(unittest.TestCase):
         editor = self.ui.editor
         editor.source.set("GitHub release")
         editor.show_source()
+        self.assertEqual(editor.channel_picker.get(), tr("Include all prereleases"))
         editor.fields["id"].set("new-tool")
         editor.fields["github"].set("owner/tool")
         editor.fields["asset_pattern"].set("*-win.zip")
@@ -5413,10 +5469,12 @@ class DesktopTest(unittest.TestCase):
         path = self.ui.catalog / "new-tool.json"
         self.assertEqual(self.ui.tree.selection(), (str(path),))
         data = json.loads(path.read_text())
+        self.assertEqual(data["release_channel"], "all")
         data["description"] = "Extra catalog metadata"
         path.write_text(json.dumps(data))
         self.ui.edit_button.invoke()
         editor = self.ui.editor
+        self.assertEqual(editor.selected_release_channel(), "all")
         editor.source.set("Publisher page")
         editor.show_source()
         for key, value in {"page": "https://example.org", "version_pattern": "v([0-9.]+)",
@@ -5426,6 +5484,7 @@ class DesktopTest(unittest.TestCase):
         changed = json.loads(path.read_text())
         self.assertNotIn("github", changed)
         self.assertNotIn("asset_pattern", changed)
+        self.assertNotIn("release_channel", changed)
         for key in ("publish_exe", "extract", "description"):
             self.assertEqual(changed[key], data[key])
         with patch("fetch_sources.read_page", return_value="v4.2"):
@@ -5439,8 +5498,10 @@ class DesktopTest(unittest.TestCase):
         self.assertEqual(tree.set(key, "Name"), "alpha")
 
         editor = self.edit_selected()
+        self.assertEqual(editor.title(), "Edit item — alpha")
         self.assertEqual(editor.fields["name"].get(), "")
         editor.fields["name"].set("Alpha Utility")
+        self.assertEqual(editor.title(), "Edit item — alpha")
         editor.save()
         saved = json.loads(Path(key).read_text(encoding="utf-8"))
         self.assertEqual(saved["id"], "alpha")
@@ -5449,6 +5510,7 @@ class DesktopTest(unittest.TestCase):
         self.assertEqual(tree.set(key, "Name"), "Alpha Utility")
 
         editor = self.edit_selected()
+        self.assertEqual(editor.title(), "Edit item — Alpha Utility")
         self.assertEqual(editor.fields["name"].get(), "Alpha Utility")
         editor.fields["name"].set("  ")
         editor.save()
@@ -5609,6 +5671,7 @@ class DesktopTest(unittest.TestCase):
         self.assertTrue(all(button.instate(["disabled"]) for button in self.ui.all_buttons.values()))
         self.ui.add_button.invoke()
         self.assertTrue(self.ui.editor.winfo_exists())
+        self.assertEqual(self.ui.editor.title(), "Add item")
         self.assertFalse(self.ui.editor.buttons)
         self.assertIsNone(self.ui.editor.detail)
         self.ui.editor.destroy()
@@ -5618,6 +5681,7 @@ class DesktopTest(unittest.TestCase):
         self.ui.select_view("attention")
         self.ui.edit_button.invoke()
         editor = self.ui.editor
+        self.assertEqual(editor.title(), f"Edit item — {path.name}")
         self.assertTrue(all(button.instate(["disabled"]) for button in editor.buttons.values()))
         self.assertEqual(editor.tabs.tab(editor.tabs.select(), "text"), "Recipe JSON")
         self.assertEqual(editor.tabs.tab(editor.tabs.tabs()[-1], "text"), "Item info")
@@ -5689,4 +5753,4 @@ class DesktopTest(unittest.TestCase):
         editor.save()
         self.assertEqual(json.loads(path.read_text()),
                          {"id": "alpha", "github": "example/live-image", "asset_pattern": "live-*.iso",
-                          "filename": "image.iso"})
+                          "filename": "image.iso", "release_channel": "all"})
