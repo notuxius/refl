@@ -1355,6 +1355,13 @@ class ShelfWindow:
         self.icon_widgets[self.relf_update_button] = ("updates", "text", 16)
         self.relf_update_button.grid(row=0, column=4, padx=(12, 0))
         self.relf_update_button.grid_remove()
+
+        def ready_update_text(_x, _y):
+            if self.relf_pending is not None:
+                update, _stage = self.relf_pending
+                return tr("Relf v{version} is available", version=update.version)
+
+        FullTextTooltip(self.relf_update_button, ready_update_text)
         refresh = self.relf_refresh_button = ttk.Button(
             footer, text=CHECK_RELF_UPDATES, style="Footer.Command.TButton", compound="image",
             command=self.check_relf_updates)

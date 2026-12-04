@@ -4655,6 +4655,19 @@ class DesktopTest(unittest.TestCase):
             download()
             return stages[1]
 
+        def hover_notice(notice, version):
+            def visible_tip():
+                return next((widget for widget in self.root.winfo_children()
+                             if isinstance(widget, ttk.Label) and widget.winfo_ismapped()
+                             and widget.cget("text") == f"Relf v{version} is available"), None)
+
+            x, y = notice.winfo_width() // 2, notice.winfo_height() // 2
+            pointer = notice.winfo_rootx() + x, notice.winfo_rooty() + y
+            with patch.object(notice, "winfo_pointerxy", return_value=pointer):
+                notice.event_generate("<Motion>", x=x, y=y)
+                self.wait_for(visible_tip)
+                return visible_tip()
+
         with (patch("shelf_window.relf_executable", return_value=self.dest.parent / "Relf.exe"),
               patch("shelf_window.check_for_update", return_value=(previous.version, previous)) as check,
               patch("shelf_window.stage_update", return_value=stages[0]) as stage):
@@ -4662,6 +4675,7 @@ class DesktopTest(unittest.TestCase):
             self.ui.check_relf_updates(manual=False)
             notice = self.ui.relf_update_button
             self.wait_for(notice.winfo_ismapped)
+            previous_tip = hover_notice(notice, previous.version)
             check.side_effect = check_latest
             stage.side_effect = stage_latest
             self.ui.more_menu.buttons["Check for Relf updates"].invoke()
@@ -4669,6 +4683,7 @@ class DesktopTest(unittest.TestCase):
                 self.wait_for(request.entered.is_set)
                 self.assertIsNone(self.ui.relf_dialog)
                 self.assertFalse(notice.winfo_ismapped())
+                self.assertFalse(previous_tip.winfo_exists())
                 request.resume.set()
                 self.wait_for(download.entered.is_set)
                 self.assertIsNone(self.ui.relf_dialog)
@@ -4685,6 +4700,9 @@ class DesktopTest(unittest.TestCase):
             self.assertEqual(self.ui.relf_pending, (latest, stages[1]))
             self.assertFalse(stages[0].exists())
             self.assertEqual(check.call_count, 2)
+            dialog.destroy()
+            self.wait_for(notice.winfo_ismapped)
+            hover_notice(notice, latest.version)
 
     def test_relf_update_window_shows_the_saved_release_after_reopening(self):
         rate_limit = RelfUpdateRateLimited()
