@@ -49,7 +49,19 @@ def tinted_strip(filename, color):
     return data[:start] + palette + checksum + data[start + 4 + length + 4:]
 
 
+def paint_triangle(tkapp, image, color, center_x, top, height, *, down=False):
+    half_widths = range(height - 1, -1, -1) if down else range(height)
+    for y, half_width in enumerate(half_widths, start=top):
+        tkapp.call(image, "put", color, "-to", center_x - half_width, y, center_x + half_width + 1, y + 1)
+
+
 def make_icon(master, name, color, size=16):
+    if name in ("triangle_up", "triangle_down"):
+        icon = tk.PhotoImage(master=master, width=size, height=size)
+        height = 6
+        paint_triangle(icon.tk, str(icon), color, size // 2, (size - height) // 2, height,
+                       down=name == "triangle_down")
+        return icon
     y, cell_width = {16: (0, 20), 20: (16, 20), 28: (36, 28)}[size]
     # Each tile is aligned to both cell widths, so no icon crosses a tile boundary.
     tile, x = divmod(NAMES.index(name) * cell_width, 140)

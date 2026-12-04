@@ -12,11 +12,12 @@ from tkinter import ttk
 
 from shelf_checkboxes import style_checkboxes
 from shelf_focus import arrow_focus, tab_focus
-from shelf_icons import make_icon
+from shelf_icons import make_icon, paint_triangle
 from shelf_text import TREE_TEXT_PAD
 
 THEME_MODES = ("System", "Light", "Dark")
 WINDOW_SIDE_PADDING = 22
+BUTTON_GAP = 8
 NAV_ICON_INSET = 12
 ARROW_UP = "▲"
 ARROW_DOWN = "▼"
@@ -257,6 +258,7 @@ def style_dropdowns(style, palette):
     combo_arrow = "Relf.comboArrow"
     down, up = "RelfDropdownDown", "RelfDropdownUp"
     field, hover = "RelfComboField", "RelfComboHover"
+    focused = "RelfDropdownFocus"
     if combo_arrow not in style.element_names():
         for image in (down, up):
             style.tk.call("image", "create", "photo", image, "-width", 9, "-height", 6)
@@ -264,7 +266,7 @@ def style_dropdowns(style, palette):
         style.configure("DropdownArrow.TLabel", image=down)
         style.map("DropdownArrow.TLabel", image=[("selected", up)])
         # A square, fully painted field avoids clam's exposed corner pixels.
-        for image in (field, hover):
+        for image in (field, hover, focused):
             style.tk.call("image", "create", "photo", image, "-width", 64, "-height", 32)
         combo_field = "Relf.comboField"
         style.element_create(combo_field, "image", field, ("active", "!focus", "!pressed", hover),
@@ -273,26 +275,68 @@ def style_dropdowns(style, palette):
             (combo_arrow, {"side": "right", "sticky": ""}),
             ("Combobox.padding", {"sticky": "nswe", "children": [
                 ("Combobox.textarea", {"sticky": "nswe"})]})]})])
+        entry_field = "Relf.entryField"
+        # Keep clam's two-pixel inset around the text and spin buttons.
+        style.element_create(entry_field, "image", field, ("disabled", hover),
+                             border=1, padding=2, width=1, height=1, sticky="nsew")
+        style.layout("TEntry", [(entry_field, style.layout("TEntry")[0][1])])
         style.layout("TMenubutton", [("Menubutton.border", {"sticky": "nswe", "children": [
             ("Menubutton.focus", {"sticky": "nswe", "children": [
                 ("Menubutton.padding", {"sticky": "we", "children": [
                     ("Menubutton.label", {"side": "left", "sticky": ""})]})]})]})])
+        menu_field = "Relf.languageField"
+        # Match the More button's vertical inset while keeping the square outline.
+        style.element_create(menu_field, "image", field, ("disabled", hover), ("selected", field),
+                             ("pressed", focused), ("focus", focused), ("active", hover),
+                             border=1, padding=(1, 2), width=1, height=1, sticky="nsew")
+        style.layout("LanguagePicker.TMenubutton", [(menu_field, style.layout("TMenubutton")[0][1])])
     for image, name in ((down, "list_chevron_down"), (up, "list_chevron_up")):
         chevron = make_icon(style.master, name, palette.muted, 20)
         style.tk.call(image, "copy", str(chevron), "-from", 9, 7, 18, 13, "-compositingrule", "set")
-    for image, fill in ((field, palette.surface), (hover, palette.subtle)):
+    for image, fill in ((field, palette.surface), (hover, palette.subtle), (focused, palette.selection)):
         style.tk.call(image, "put", palette.line, "-to", 0, 0, 64, 32)
         style.tk.call(image, "put", fill, "-to", 1, 1, 63, 31)
 
 
+def style_spinbox_arrows(style, palette):
+    up, down = "RelfSpinUp", "RelfSpinDown"
+    width, height = 23, 9
+    center = width // 2
+    call = style.tk.call
+    if "Relf.uparrow" not in style.element_names():
+        for image, element in ((up, "Relf.uparrow"), (down, "Relf.downarrow")):
+            call("image", "create", "photo", image, "-width", width, "-height", height)
+            style.element_create(element, "image", image)
+        style.layout("TSpinbox", [("Relf.entryField", {"side": "top", "sticky": "we", "children": [
+            ("null", {"side": "right", "sticky": "", "children": [
+                ("Relf.uparrow", {"side": "top", "sticky": "e"}),
+                ("Relf.downarrow", {"side": "bottom", "sticky": "e"})]}),
+            ("Spinbox.padding", {"sticky": "nsew", "children": [
+                ("Spinbox.textarea", {"sticky": "nsew"})]})]})])
+    # Keep clam's 9 px button height and 5×3 px triangles while widening the hit areas.
+    for image in (up, down):
+        call(image, "put", palette.line, "-to", 1, 0, width - 1, height)
+        call(image, "put", palette.line, "-to", 0, 1, width, height - 1)
+        call(image, "put", palette.surface, "-to", 1, 1, width - 1, height - 1)
+        paint_triangle(style.tk, image, palette.muted, center, 3, 3, down=image == down)
+
+
 def combobox(parent, **options):
-    field = ttk.Combobox(parent, height=10, font=("Segoe UI", 10), **options)
+    field = ttk.Combobox(parent, height=10, **options)
     style = ttk.Style(parent)
     popup = field.tk.call("ttk::combobox::PopdownWindow", field)
     frame = f"{popup}.f"
     call = field.tk.call
+    # Clear Tk's automatic text selection before widget callbacks can repaint the form.
+    selection_tag = "RelfComboboxSelection"
+    field.bindtags((selection_tag, *field.bindtags()))
+    call("bind", selection_tag, "<<ComboboxSelected>>", "%W instate readonly {%W selection clear}")
     call(frame, "configure", "-style", "Surface.TFrame")
     call("grid", "configure", frame, "-padx", 1, "-pady", (0, 1))
+    listing = f"{frame}.l"
+    scrollbar = f"{frame}.sb"
+    call(scrollbar, "configure", "-style", "Combobox.Vertical.TScrollbar")
+    call("grid", "configure", scrollbar, "-padx", 0)
 
     def join_popup():
         below = call("winfo", "rooty", popup) >= field.winfo_rooty()
@@ -300,15 +344,24 @@ def combobox(parent, **options):
 
     call("bind", popup, "<Configure>", field.register(join_popup))
 
+    displayed_values = call(listing, "cget", "-listvariable")
+
+    def pad_labels(*_):
+        labels = field.tk.splitlist(call("set", displayed_values))
+        call("set", displayed_values, tuple(f"\u2003{label}" for label in labels))
+
+    # Tk commits rows by index, so only indent the displayed labels.
+    call("trace", "add", "variable", displayed_values, "write", field.register(pad_labels))
+
     def style_popup():
         # Tk builds the popup with a classic listbox outside the ttk style system.
         if field.instate(("readonly",)):
             field.selection_clear()
         call(popup, "configure", "-background", style.lookup("Line.TFrame", "background"))
-        call(f"{frame}.l", "configure", "-font", field.cget("font"),
+        call(listing, "configure", "-font", field.cget("font"),
              "-background", style.lookup("TCombobox", "fieldbackground"),
              "-foreground", style.lookup("TCombobox", "foreground"),
-             "-selectbackground", style.lookup("TCombobox", "selectbackground", ("focus",)),
+             "-selectbackground", style.lookup("LanguageItem.TButton", "background", ("focus",)),
              "-selectforeground", style.lookup("TCombobox", "selectforeground", ("focus",)),
              "-borderwidth", 5, "-relief", "flat", "-selectborderwidth", 0)
 
@@ -432,12 +485,11 @@ def style_widgets(s, p):
     s.configure("EditorError.TLabel", foreground=p.error)
     s.configure("TEntry", fieldbackground=p.surface, foreground=p.text, insertcolor=p.text,
                 selectbackground=p.selection, selectforeground=p.text, padding=5)
-    # Keep the inner bevel the same color as the field fill, even when disabled.
-    disabled_entry_fill = [("disabled", p.subtle)]
-    s.map("TEntry", bordercolor=[], lightcolor=disabled_entry_fill, darkcolor=disabled_entry_fill,
-          fieldbackground=disabled_entry_fill)
+    s.map("TEntry", fieldbackground=[("disabled", p.subtle)])
+    dropdown_inset = 5
+    # The combo field's border inset is one pixel smaller than the entry's.
     s.configure("TCombobox", fieldbackground=p.surface, foreground=p.text, insertcolor=p.text,
-                selectbackground=p.selection, selectforeground=p.text, padding=(8, 6),
+                selectbackground=p.selection, selectforeground=p.text, padding=(8, dropdown_inset + 1),
                 postoffset=(0, 1, 0, -2))  # Overlap the field outline by 1 px in either direction.
     s.map("TCombobox", fieldbackground=[("disabled", p.subtle)], foreground=[])
     # Blend clam's bevel into the fill and keep the dropdown edge neutral.
@@ -450,21 +502,24 @@ def style_widgets(s, p):
     s.configure("DropdownArrow.TLabel", background=p.surface)
     s.map("DropdownArrow.TLabel", background=menu_fill)
     style_dropdowns(s, p)
+    style_spinbox_arrows(s, p)
     s.configure("More.TMenubutton", space=6)
     s.configure("LanguagePicker.TMenubutton", space=9, font=("Segoe UI Semibold", 10))
     s.layout("LanguageItem.TButton", [("Button.border", {"sticky": "nsew", "border": 1,
               "children": [("Button.padding", {"sticky": "nsew"})]})])
-    item_fill = [("focus", p.line), ("selected", p.selection)]
+    menu_hover = p.line
+    item_fill = [("focus", menu_hover), ("selected", p.selection)]
     s.configure("LanguageItem.TButton", padding=(3, 4), background=p.surface, bordercolor=p.surface,
                 lightcolor=p.surface, darkcolor=p.surface, relief="solid", borderwidth=1)
     s.map("LanguageItem.TButton", background=item_fill, lightcolor=item_fill, darkcolor=item_fill,
           bordercolor=item_fill)
-    for style, face, size, ink in (("Native", "Segoe UI Semibold", 10, p.text),
-                                   ("English", "Segoe UI", 9, p.muted),
-                                   ("Check", "Segoe UI Symbol", 11, p.accent)):
-        label = f"{style}.Language.TLabel"
-        s.configure(label, font=(face, size), foreground=ink, background=p.surface)
+    s.configure("Native.Language.TLabel", font=("Segoe UI Semibold", 10), foreground=p.text)
+    s.configure("English.Language.TLabel", font=("Segoe UI", 9), foreground=p.muted)
+    for label in ("Native.Language.TLabel", "English.Language.TLabel"):
+        s.configure(label, background=p.surface)
         s.map(label, background=item_fill)
+    s.configure("Indicator.Language.TLabel", background=p.surface)
+    s.map("Indicator.Language.TLabel", background=[("selected", p.tab_indicator or p.accent), ("focus", menu_hover)])
     s.layout("Search.TEntry", [("Entry.padding", {"sticky": "nswe", "children": [
         ("Entry.textarea", {"sticky": "nswe"})
     ]})])
@@ -502,13 +557,12 @@ def style_widgets(s, p):
     s.layout("AppMenu.TButton", flat_button)
     s.configure("AppMenu.TButton", anchor="w", width=-1, padding=(11, 7, 22, 7), space=10,
                 background=p.surface, foreground=p.text)
-    s.map("AppMenu.TButton", background=[("disabled", p.surface), ("focus", p.selection)],
+    s.map("AppMenu.TButton", background=[("disabled", p.surface), ("focus", menu_hover)],
           foreground=[("disabled", p.muted)])
     style_checkboxes(s, p)
     s.configure("AppMenu.TCheckbutton", padding=(7, 6, 16, 6), background=p.surface, foreground=p.text)
-    s.map("AppMenu.TCheckbutton", background=[("focus", p.selection), ("active", p.selection)],
+    s.map("AppMenu.TCheckbutton", background=[("focus", menu_hover), ("active", menu_hover)],
           foreground=[("disabled", p.muted)])
-    s.configure("Options.TCheckbutton", padding=(0, 3))
     s.layout("Nav.TButton", flat_button)
     # Reserve space for the overlaid count while allowing translated labels to grow.
     s.configure("Nav.TButton", background=p.subtle, anchor="w", width=-1, space=9,
@@ -554,7 +608,9 @@ def style_widgets(s, p):
     s.configure("TScrollbar", background=p.subtle, troughcolor=p.surface, arrowcolor=p.muted,
                 arrowsize=11, borderwidth=0, lightcolor=p.subtle, darkcolor=p.subtle)
     s.map("TScrollbar", background=[("active", p.line)])
-    # Let the release table and notebook draw the outer edges of the scrollbar.
-    release_scrollbar = "Release.Vertical.TScrollbar"
-    s.layout(release_scrollbar, [("padding", {"sticky": "nsew", "children": s.layout("Vertical.TScrollbar")})])
-    s.configure(release_scrollbar, padding=(0, -1, -1, -1))
+    # Let the surrounding outline draw the outer edges of these scrollbars.
+    scrollbar_layout = [("padding", {"sticky": "nsew", "children": s.layout("Vertical.TScrollbar")})]
+    for name, padding in (("Combobox", (0, 0, -1, 0)), ("Release", (0, -1, -1, -1))):
+        scrollbar_style = f"{name}.Vertical.TScrollbar"
+        s.layout(scrollbar_style, scrollbar_layout)
+        s.configure(scrollbar_style, padding=padding)

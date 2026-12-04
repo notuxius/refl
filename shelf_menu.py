@@ -10,6 +10,8 @@ from shelf_theme import bind_button_badge, work_area
 
 
 class AppMenu(tk.Toplevel):
+    item_pady = 0
+
     def __init__(self, owner):
         super().__init__(owner, borderwidth=0)
         self.withdraw()
@@ -69,7 +71,7 @@ class AppMenu(tk.Toplevel):
         self.add_button(label, button)
 
     def add_button(self, label, button):
-        button.pack(fill="x")
+        button.pack(fill="x", pady=self.item_pady)
         for event in ("<Enter>", "<Motion>"):
             button.bind(event, lambda e: self.hover_choice(e, button))
         button.bind("<Leave>", self.hover_choice)
@@ -162,6 +164,8 @@ class AppMenu(tk.Toplevel):
 
 
 class DropdownMenu(AppMenu):
+    item_pady = 1
+
     def __init__(self, owner):
         super().__init__(owner)
         self.join = ttk.Frame(self, style="Surface.TFrame", height=1)

@@ -11,6 +11,7 @@ from fetch_sources import companion_actions
 from fetch_store import apply_published_settings, check_link
 from shelf_i18n import tr
 from shelf_message import error_detail, message
+from shelf_theme import BUTTON_GAP
 
 
 def install_and_restore(path, job, recipe_path, dest, restore_settings, *, restore_companions=True):
@@ -78,13 +79,14 @@ def open_companion(root, relative, action, admin=False, *, app_folder=None):
         os.startfile(shell, "runas" if admin else "open", args, str(path.parent))
 
 
-def add_companion_buttons(parent, data, get_root, on_error, row, *, open_instructions=True, get_app_folder=None):
+def add_companion_buttons(parent, data, get_root, on_error, row, *, columnspan=2, open_instructions=True,
+                          get_app_folder=None):
     actions = companion_actions(data)
     script, admin, manuals = actions.script, actions.admin, actions.manuals
     if not script and not manuals:
         return {}
     group = ttk.Frame(parent)
-    group.grid(row=row, column=0, columnspan=2, sticky="w", pady=(6, 0))
+    group.grid(row=row, column=0, columnspan=columnspan, sticky="w", pady=(6, 0))
 
     def invoke(relative, action):
         try:
@@ -95,24 +97,27 @@ def add_companion_buttons(parent, data, get_root, on_error, row, *, open_instruc
 
     icons = {}
 
-    def add_button(label, icon, relative, action, *, row, column, padx=0):
-        button = ttk.Button(group, text=label, compound="left", command=lambda: invoke(relative, action))
-        button.grid(row=row, column=column, sticky="w", padx=padx, pady=2)
+    def add_button(row, label, icon, relative, action, *, gap=0):
+        button = ttk.Button(row, text=label, compound="left", command=lambda: invoke(relative, action))
+        button.pack(side="left", padx=(gap, 0), pady=2)
         icons[button] = icon
 
     if script:
-        add_button(tr("Run restore script"), "code_xml", script, "run", row=0, column=0)
-        add_button(tr("Edit restore script"), "edit", script, "edit", row=0, column=1, padx=6)
-        ttk.Label(group, text=str(script), style="Muted.TLabel").grid(row=1, column=0, columnspan=2, sticky="w")
-    for index, manual in enumerate(manuals, 2 if script else 0):
+        row = ttk.Frame(group)
+        row.pack(anchor="w")
+        add_button(row, tr("Run restore script"), "code_xml", script, "run")
+        add_button(row, tr("Edit restore script"), "edit", script, "edit", gap=BUTTON_GAP)
+        ttk.Label(group, text=str(script), style="Muted.TLabel").pack(anchor="w")
+    for manual in manuals:
+        row = ttk.Frame(group)
+        row.pack(anchor="w")
         folder_label = tr("Show in folder")
         if open_instructions:
             label = tr("Open instructions")
             if len(manuals) > 1:
                 label += f" ({manual.parent.name or manual.stem})"
-            add_button(label, "info", manual, "open", row=index, column=0)
+            add_button(row, label, "info", manual, "open")
         elif len(manuals) > 1:
             folder_label += f" ({manual})"
-        add_button(folder_label, "folder_open", manual, "folder",
-                   row=index, column=1 if open_instructions else 0, padx=6 if open_instructions else 0)
+        add_button(row, folder_label, "folder_open", manual, "folder", gap=BUTTON_GAP if open_instructions else 0)
     return icons

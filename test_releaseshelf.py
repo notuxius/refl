@@ -277,6 +277,26 @@ class RelfTest(unittest.TestCase):
         self.assertEqual(request.call_args.args[0].get_method(), "HEAD")
         self.assertEqual((release.version, release.download), ("2026-11-10 16:20:57 UTC", url))
 
+    @unittest.skipUnless(os.name == "nt", "WinGet lookup requires Windows")
+    def test_winget_resolves_selected_installer_and_requires_its_hash(self):
+        recipe = Recipe.from_data({"id": "sample-tool", "winget": "Example.SampleTool"})
+        header = ("Gefunden: Sample Tool [Example.SampleTool]\nVersion: 2.0\n"
+                  "Beschreibung:\n  URL: https://example.com/other.exe\n  SHA256: " + "b" * 64 + "\n")
+        url = "https://example.com/files/Sample%20Tool.msi?build=2"
+        installer = f"Installationsprogramm:\n  Typ: wix\n  URL: {url}\n"
+        with patch("fetch_sources.subprocess.Popen") as open_process:
+            process = open_process.return_value.__enter__.return_value
+            process.returncode = process.poll.return_value = 0
+            process.communicate.return_value = (header + installer + "  SHA256: " + "A" * 64, "")
+            release = recipe.resolve()
+            self.assertEqual((release.version, release.download, release.archive, release.checksum),
+                             ("2.0", url, "Sample Tool.msi", "a" * 64))
+            self.assertEqual(open_process.call_args.args[0][1:7],
+                             ["show", "--id", "Example.SampleTool", "--exact", "--source", "winget"])
+            process.communicate.return_value = (header + installer, "")
+            with self.assertRaisesRegex(ValueError, "no installer URL with SHA-256"):
+                recipe.resolve()
+
     def test_pinned_direct_download_checks_offline_and_verifies_download(self):
         url = "https://publisher.example/setup.exe"
         payload = b"setup"

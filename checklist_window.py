@@ -8,7 +8,7 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 
 from companion_buttons import add_companion_buttons
-from recipe_editor import TAB_PADDING, recipe_bytes, save_recipe, text_field
+from recipe_editor import EditorNotebook, TAB_PADDING, recipe_bytes, save_recipe, text_field
 from releaseshelf import ERRORS
 from shelf_checkboxes import checkbox_image, header_image
 from shelf_checklist import Checklist, SetupStep, catalog_item, run_checklist_step
@@ -19,7 +19,7 @@ from shelf_message import error_detail
 from shelf_paint import stage_window
 from shelf_scroll import grid_scrollable
 from shelf_text import FittedLabel, FittedTreeview
-from shelf_theme import combobox, initial_geometry, style_titlebar
+from shelf_theme import BUTTON_GAP, combobox, initial_geometry, style_titlebar
 
 
 class ChecklistWindow(tk.Toplevel):
@@ -31,6 +31,7 @@ class ChecklistWindow(tk.Toplevel):
             raise ValueError("The checklist changed. Reopen it from the app list.")
         super().__init__(parent)
         stage_window(self)
+        self.resizable(False, False)
         self.path, self.catalog, self.on_saved = path, catalog, on_saved
         self.history, self.on_result, self.on_exit = history, on_result, on_exit
         self.title(f"{tr('Edit item')} — {self.item.name or self.item.id}")
@@ -45,7 +46,7 @@ class ChecklistWindow(tk.Toplevel):
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(0, weight=1)
-        self.tabs = ttk.Notebook(frame, style="Editor.TNotebook")
+        self.tabs = EditorNotebook(frame)
         self.tabs.grid(row=0, column=0, sticky="nsew")
         general = ttk.Frame(self.tabs, padding=TAB_PADDING)
         general.columnconfigure(1, weight=1)
@@ -53,8 +54,7 @@ class ChecklistWindow(tk.Toplevel):
         self.tabs.add(general, text=tr("General"))
         self.name = tk.StringVar(self, self.item.name)
         ttk.Label(general, text=tr("Name")).grid(row=0, column=0, sticky="w", padx=(0, 12))
-        first = ttk.Entry(general, textvariable=self.name)
-        first.grid(row=0, column=1, sticky="ew", pady=(0, 6))
+        ttk.Entry(general, textvariable=self.name).grid(row=0, column=1, sticky="ew", pady=(0, 6))
         self.folder = tk.StringVar(self, self.item.software_folder)
         if "software_folder" in self.data:
             ttk.Label(general, text=tr("Software folder")).grid(row=1, column=0, sticky="w", padx=(0, 12))
@@ -131,7 +131,7 @@ class ChecklistWindow(tk.Toplevel):
         self.action_icons[self.close_button] = "cancel"
         self.save_button = ttk.Button(actions, text=tr("Save"), compound="left", style="Primary.TButton",
                                       command=self.save_and_close)
-        self.save_button.grid(row=0, column=1, padx=(6, 0))
+        self.save_button.grid(row=0, column=1, padx=(BUTTON_GAP, 0))
         self.tabs.bind("<<NotebookTabChanged>>", self.refresh_checklist)
         tree.focus("0")
         tree.selection_set("0")
@@ -144,7 +144,7 @@ class ChecklistWindow(tk.Toplevel):
         self.apply_theme(palette)
         initial_geometry(self, 730, 540, parent=parent)
         make_modal(self)
-        first.focus_set()
+        self.tabs.focus_set()
 
     def store_step(self):
         self.steps[self.edit_index].update(label=self.label.get(), description=self.description.get("1.0", "end-1c"),

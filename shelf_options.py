@@ -14,7 +14,7 @@ from shelf_message import error_detail
 from shelf_paint import stage_window
 from shelf_scroll import grid_scrollable
 from shelf_text import FittedLabel
-from shelf_theme import PALETTES, THEME_MODES, initial_geometry, style_titlebar, write_preference
+from shelf_theme import BUTTON_GAP, PALETTES, THEME_MODES, initial_geometry, style_titlebar, write_preference
 
 
 def read_language(path):
@@ -27,7 +27,7 @@ def read_language(path):
 
 class OptionsWindow(tk.Toplevel):
     def __init__(self, parent, mode, palette_name, on_change, palette, *, language, on_language_change,
-                 show_app_icons, on_app_icons_change, destination, destination_file, app_folder,
+                 destination, destination_file, app_folder,
                  previous_versions, on_previous_versions_change):
         super().__init__(parent)
         stage_window(self)
@@ -74,9 +74,9 @@ class OptionsWindow(tk.Toplevel):
         self.download_path.grid(row=0, column=0, sticky="nsew")
         self.download_path.set_text(str(folder))
         self.browse_button = ttk.Button(downloads, compound="left", command=self.choose_download_folder)
-        self.browse_button.grid(row=0, column=1, padx=(6, 0), sticky="e")
+        self.browse_button.grid(row=1, column=0, sticky="w", pady=(6, 0))
         self.download_hint = ttk.Label(downloads, wraplength=390, style="Muted.TLabel", font=("Segoe UI", 9))
-        self.download_hint.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self.download_hint.grid(row=2, column=0, sticky="w", pady=(4, 0))
 
         self.app_folder = app_folder
         self.app_folder_file = app_folder_preference_path()
@@ -92,9 +92,9 @@ class OptionsWindow(tk.Toplevel):
         self.app_folder_path = FittedLabel(app_location, anchor="w", takefocus=False)
         self.app_folder_path.grid(row=0, column=0, sticky="ew")
         self.app_folder_browse = ttk.Button(app_location, compound="left", command=self.choose_app_folder)
-        self.app_folder_browse.grid(row=0, column=1, padx=(6, 0))
+        self.app_folder_browse.grid(row=1, column=0, sticky="w", pady=(6, 0))
         self.app_folder_hint = ttk.Label(app_location, wraplength=390, style="Muted.TLabel", font=("Segoe UI", 9))
-        self.app_folder_hint.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self.app_folder_hint.grid(row=2, column=0, sticky="w", pady=(4, 0))
 
         self.on_previous_versions_change = on_previous_versions_change
         self.previous_versions = tk.StringVar(self, value=str(previous_versions))
@@ -121,10 +121,6 @@ class OptionsWindow(tk.Toplevel):
             button.grid(row=0, column=column, sticky="ew")
             self.mode_buttons[name] = button
 
-        self.app_icons_button = ttk.Checkbutton(body, variable=show_app_icons, command=on_app_icons_change,
-                                               style="Options.TCheckbutton")
-        self.app_icons_button.pack(anchor="w", pady=(0, 12))
-
         self.palette_heading = ttk.Label(body, font=heading_font)
         self.palette_heading.pack(anchor="w", pady=(0, 5))
         choices = ttk.Frame(body)
@@ -138,7 +134,7 @@ class OptionsWindow(tk.Toplevel):
                                      variable=palette_name, value=name, command=on_change,
                                      style="Palette.Theme.Toolbutton")
             row, column = divmod(index, 2)
-            button.grid(row=row, column=column, sticky="ew", padx=(0, 6) if column == 0 else 0, pady=3)
+            button.grid(row=row, column=column, sticky="ew", padx=(0, BUTTON_GAP) if column == 0 else 0, pady=3)
             self.palette_buttons[name] = button
 
         footer = ttk.Frame(self, padding=(side_padding, 14, side_padding, 16))
@@ -185,7 +181,6 @@ class OptionsWindow(tk.Toplevel):
         self.save_previous_versions_button.configure(text=tr("Save"))
         self.update_download_hint()
         self.appearance_heading.configure(text=tr("Appearance"))
-        self.app_icons_button.configure(text=tr("Show item icons"))
         self.palette_heading.configure(text=tr("Palette"))
         self.close_button.configure(text=tr("Close"))
         for name, button in (*self.mode_buttons.items(), *self.palette_buttons.items()):
@@ -266,8 +261,8 @@ class OptionsWindow(tk.Toplevel):
         self.configure(background=palette.canvas)
         self.viewport.configure(background=palette.canvas)
         ttk.Style(self).configure("TSpinbox", fieldbackground=palette.surface, foreground=palette.text,
-                                  background=palette.surface, arrowcolor=palette.muted, insertcolor=palette.text,
-                                  bordercolor=palette.line, lightcolor=palette.surface, darkcolor=palette.surface,
+                                  background=palette.surface, insertcolor=palette.text, bordercolor=palette.line,
+                                  lightcolor=palette.surface, darkcolor=palette.surface,
                                   selectbackground=palette.text, selectforeground=palette.surface, padding=4)
         self.close_icon = make_icon(self, "cancel", palette.text)
         self.close_button.configure(image=self.close_icon)

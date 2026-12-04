@@ -16,7 +16,7 @@ from shelf_i18n import tr
 from shelf_icons import make_icon, set_button_icon
 from shelf_message import error_detail
 from shelf_paint import show_window, stage_window
-from shelf_theme import combobox, initial_geometry, style_titlebar
+from shelf_theme import BUTTON_GAP, combobox, initial_geometry, style_titlebar
 
 
 MOVE = "Move to category…"
@@ -85,7 +85,7 @@ class CategoryDialog(tk.Toplevel):
         actions.pack(anchor="e", pady=(8, 0))
         self.cancel_icon = make_icon(self, "diskette_x", palette.text)
         ttk.Button(actions, text=tr("Cancel"), image=self.cancel_icon, compound="left",
-                   command=self.destroy).pack(side="left", padx=(0, 8))
+                   command=self.destroy).pack(side="left", padx=(0, BUTTON_GAP))
         save = ttk.Button(actions, text=tr("Save"), compound="left",
                           style="Primary.TButton", command=self.save)
         self.save_icons = set_button_icon(save, "save", palette.on_accent, palette.muted)

@@ -1,5 +1,6 @@
 """Add and edit catalog recipes in a local, themed dialog."""
 
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -20,23 +21,26 @@ from shelf_icons import make_icon, set_button_icon
 from shelf_checklist import catalog_item, read_catalog_item
 from shelf_i18n import tr
 from shelf_message import error_detail, message
-from shelf_paint import stage_window
+from shelf_paint import keep_view_visible, stage_window
 from shelf_progress import DownloadProgress
 from shelf_scroll import grid_scrollable
 from shelf_text import FittedLabel
-from shelf_theme import SORT_CHEVRON_DOWN, SORT_CHEVRON_UP, WINDOW_SIDE_PADDING, combobox, initial_geometry, style_titlebar
+from shelf_theme import (BUTTON_GAP, SORT_CHEVRON_DOWN, SORT_CHEVRON_UP, WINDOW_SIDE_PADDING, combobox,
+                         initial_geometry, style_titlebar)
 
 
 PAGE_FIELDS = ("page", "version_pattern", "download", "download_resolver", "sha256_pattern", "iso_mirror")
 GITHUB_FIELDS = ("github", "asset_pattern")
 SOURCE_FIELDS = {"Publisher page": PAGE_FIELDS, "GitHub release": GITHUB_FIELDS,
-                 "Direct download": ("direct_download",), "Local file or folder": ("local_path",)}
+                 "WinGet package": ("winget",), "Direct download": ("direct_download",),
+                 "Local file or folder": ("local_path",)}
 OPTIONAL_FIELDS = ("filename", "sha256", "product_version", "publish_exe", "extract_folder", "shortcut")
 FIELD_LABELS = {
     "id": "Item ID", "name": "Name", "category": "Category", "running_exe": "Running app EXE (optional)",
     "page": "Publisher page URL", "version_pattern": "Version pattern", "download": "Download URL",
     "direct_version": "Version source (optional)", "direct_download": "Download URL", "local_path": "Local path",
     "github": "Repository", "asset_pattern": "Asset pattern", "filename": "Archive filename",
+    "winget": "Package ID",
     "sha256": "Archive SHA-256", "sha256_pattern": "SHA-256 pattern (optional)",
     "product_version": "Check EXE version", "publish_exe": "Publish EXE",
     "extract_folder": "Publish archive folder", "shortcut": "Start menu shortcut name",
@@ -44,7 +48,10 @@ FIELD_LABELS = {
 ACTIONS = {"fetch": "Get updates", "verify": "Verify files"}
 ACTION_ICONS = {"fetch": "download", "verify": "verify"}
 # The clam notebook contributes two pixels at each edge, one more than the catalog card.
-TAB_PADDING = (WINDOW_SIDE_PADDING // 2 - 1, 16)
+TAB_SIDE_PADDING = WINDOW_SIDE_PADDING // 2 - 1
+TAB_PADDING = (TAB_SIDE_PADDING, 21, TAB_SIDE_PADDING, 16)
+FORM_LABEL_GAP = 12
+FORM_ROW_PADDING = 5
 
 
 def text_field(parent, *, row, column=0, pady=0, style="TFrame", reserve_space=True, **options):
@@ -117,6 +124,28 @@ def save_recipe(catalog, data, path, original):
     return path
 
 
+class EditorNotebook(ttk.Notebook):
+    def __init__(self, parent):
+        super().__init__(parent, style="Editor.TNotebook")
+        self.bind("<Button-1>", self.press_tab)
+        if os.name == "nt":
+            for key, step in (("Left", -1), ("Right", 1), ("Control-Tab", 1), ("Control-Shift-Tab", -1)):
+                self.bind(f"<{key}>", lambda _, step=step: self.cycle_tab(step))
+
+    def press_tab(self, event):
+        index = self.tk.call(self, "index", f"@{event.x},{event.y}")
+        if index != "" and index != self.index("current"):
+            with keep_view_visible(self.winfo_toplevel()):
+                self.focus_set()
+                self.select(index)
+            return "break"
+
+    def cycle_tab(self, step):
+        with keep_view_visible(self.winfo_toplevel()):
+            self.tk.call("ttk::notebook::CycleTab", self, step)
+        return "break"
+
+
 class RecipeEditor(tk.Toplevel):
     def __init__(self, parent, catalog, path, palette, on_saved, *, on_action=None, categories=(),
                  get_app_folder=None, item_name=None):
@@ -132,13 +161,16 @@ class RecipeEditor(tk.Toplevel):
                 raw = content
         super().__init__(parent)
         stage_window(self)
+        # Tk replaces the native frame if resizability changes after mapping.
+        self.resizable(False, False)
         self.catalog, self.path, self.on_saved = catalog, path, on_saved
         self.on_action = on_action
         self.title(tr("Add item") if item_name is None else f"{tr('Edit item')} — {item_name}")
         self.transient(parent)
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
-        frame = ttk.Frame(self, padding=(WINDOW_SIDE_PADDING // 2, 18))
+        side_padding = WINDOW_SIDE_PADDING // 2
+        frame = ttk.Frame(self, padding=(side_padding, 18))
         frame.grid(sticky="nsew")
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(0, weight=1)
@@ -150,7 +182,7 @@ class RecipeEditor(tk.Toplevel):
         self.detail = None
         self.release_search_timer = self.release_search_cancel = None
         self.raw_editor = raw is not None
-        self.tabs = tabs = ttk.Notebook(frame, style="Editor.TNotebook")
+        self.tabs = tabs = EditorNotebook(frame)
         tabs.grid(row=0, column=0, sticky="nsew")
         self.footer = ttk.Frame(frame)
         self.footer.grid(row=2, column=0, sticky="ew")
@@ -164,22 +196,20 @@ class RecipeEditor(tk.Toplevel):
                       style="Muted.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 8))
             self.text_area = text_field(area, row=1, width=64, height=15, undo=True, wrap="word")
             self.text_area.insert("1.0", raw)
-            first = self.text_area
         else:
             catalog_tab = ttk.Frame(tabs, padding=TAB_PADDING)
-            catalog_tab.columnconfigure(1, weight=1)
             self.add_tab(catalog_tab, "General", "folders")
-            first = self.field(catalog_tab, 0, "id")
+            self.field(catalog_tab, 0, "id")
             ttk.Label(catalog_tab, text=tr("Choose a unique item ID, such as my-tool."),
-                      style="Muted.TLabel").grid(row=1, column=1, sticky="w", pady=(0, 10))
+                      style="Muted.TLabel").grid(row=1, column=1, columnspan=2, sticky="w", pady=(0, 10))
             self.field(catalog_tab, 2, "name")
             ttk.Label(catalog_tab, text=tr("Leave blank to show the item ID."),
-                      style="Muted.TLabel").grid(row=3, column=1, sticky="w", pady=(0, 10))
+                      style="Muted.TLabel").grid(row=3, column=1, columnspan=2, sticky="w", pady=(0, 10))
             self.field(catalog_tab, 4, "category", choices=categories)
             self.field(catalog_tab, 5, "running_exe")
             self.browse_button = ttk.Button(catalog_tab, text=tr("Browse…"), compound="left",
                                             command=self.browse_running_exe)
-            self.browse_button.grid(row=5, column=2, sticky="w", padx=(6, 0))
+            self.browse_button.grid(row=6, column=1, columnspan=2, sticky="w")
             self.apply_settings = tk.BooleanVar(self, self.data.get("apply_custom_settings", False))
             self.restore_after_install = tk.BooleanVar(self, self.data.get("restore_after_install", True))
             if path is not None:
@@ -188,82 +218,87 @@ class RecipeEditor(tk.Toplevel):
                 if isinstance(item, Recipe) and (item.apply_custom_settings or portable_settings):
                     self.settings_button = ttk.Checkbutton(catalog_tab, text=tr("Apply custom settings"),
                                                            variable=self.apply_settings)
-                    self.settings_button.grid(row=6, column=1, sticky="w", pady=(8, 0))
+                    self.settings_button.grid(row=7, column=1, columnspan=2, sticky="w", pady=(8, 0))
                     ttk.Label(catalog_tab, text=tr("Use the saved config on Save and Get updates."),
-                              style="Muted.TLabel").grid(row=7, column=1, sticky="w")
+                              style="Muted.TLabel").grid(row=8, column=1, columnspan=2, sticky="w")
                 if item.companions.script or portable_settings:
                     ttk.Checkbutton(catalog_tab, text=tr("Run restore script after installation"),
-                                    variable=self.restore_after_install).grid(row=8, column=1, sticky="w", pady=(6, 0))
+                                    variable=self.restore_after_install).grid(
+                                        row=9, column=1, columnspan=2, sticky="w", pady=(6, 0))
                 self.companion_icons = add_companion_buttons(
                     catalog_tab, self.data, lambda: path.parent / "companions" / path.stem,
-                    lambda error: self.error.set(error), 9, open_instructions=False, get_app_folder=get_app_folder)
-            inset, vertical_padding = TAB_PADDING
-            left_inset = inset + 1
-            source = ttk.Frame(tabs, padding=(0, vertical_padding, 0, 0))
-            source.columnconfigure(1, weight=1)
+                    lambda error: self.error.set(error), 10, columnspan=3, open_instructions=False,
+                    get_app_folder=get_app_folder)
+            inset, top_padding, _, bottom_padding = TAB_PADDING
+            form_inset = inset + 1
+            source = ttk.Frame(tabs, padding=(0, top_padding, 0, 0))
+            source.columnconfigure(0, weight=1)
             source.rowconfigure(1, weight=1)
             self.add_tab(source, "Source", "language")
             # Use the notebook's outer border at the sides and bottom of the results.
             tabs.tab(source, padding=(-1, 0, -1, -1))
-            ttk.Label(source, text=tr("Source type")).grid(row=0, column=0, sticky="w", padx=(left_inset, 12))
-            switch = ttk.Frame(source)
-            switch.grid(row=0, column=1, sticky="w", padx=(0, inset), pady=(2, 9))
+            selector = ttk.Frame(source)
+            selector.grid(row=0, column=0, sticky="ew", padx=form_inset, pady=(0, 2 * FORM_ROW_PADDING))
+            ttk.Label(selector, text=tr("Source type")).grid(row=0, column=0, sticky="w", padx=(0, FORM_LABEL_GAP))
             current_source = next((source for source, fields in SOURCE_FIELDS.items() if fields[0] in self.data),
                                   "Publisher page")
-            self.source = tk.StringVar(self, current_source)
+            self.source_picker = combobox(selector, state="readonly", values=tuple(map(tr, SOURCE_FIELDS)), width=1)
+            self.source_picker.current(tuple(SOURCE_FIELDS).index(current_source))
+            self.source_picker.grid(row=0, column=1, sticky="ew")
+            self.source_picker.bind("<<ComboboxSelected>>", self.show_source)
             self.source_frames = {}
             for name in SOURCE_FIELDS:
-                ttk.Radiobutton(switch, text=tr(name), value=name, variable=self.source, style="Theme.Toolbutton",
-                                command=self.show_source).pack(side="left")
                 group = ttk.Frame(source)
                 github_source = name == "GitHub release"
-                group.columnconfigure(0 if github_source else 1, weight=1)
-                group.grid(row=1, column=0, columnspan=2, sticky="nsew",
-                           padx=0 if github_source else (left_inset, inset),
-                           pady=0 if github_source else (0, vertical_padding))
+                if github_source:
+                    group.columnconfigure(0, weight=1)
+                group.grid(row=1, column=0, sticky="nsew",
+                           padx=0 if github_source else form_inset,
+                           pady=0 if github_source else (0, bottom_padding))
                 self.source_frames[name] = group
             page = self.source_frames["Publisher page"]
             self.field(page, 0, "page")
             self.field(page, 1, "version_pattern")
             ttk.Label(page, text=tr("Use one capture group, e.g. v([0-9.]+)"), style="Muted.TLabel"
-                      ).grid(row=2, column=1, sticky="w")
+                      ).grid(row=2, column=1, columnspan=2, sticky="w")
             self.field(page, 3, "sha256_pattern")
             self.download_entry = self.field(page, 4, "download")
             resolver = self.fields["download_resolver"] = tk.StringVar(self, self.data.get("download_resolver", ""))
             self.windows_iso_button = ttk.Checkbutton(
                 page, text=tr("Request a Windows 11 English x64 ISO link from Microsoft"),
                 variable=resolver, onvalue=WINDOWS_ISO_RESOLVER, offvalue="", command=self.show_download)
-            self.windows_iso_button.grid(row=5, column=1, sticky="w")
+            self.windows_iso_button.grid(row=5, column=1, columnspan=2, sticky="w")
             self.fields["page"].trace_add("write", self.show_download)
             self.show_download()
             ttk.Label(page, text=tr("Use {version} in the download URL or archive filename."),
-                      style="Muted.TLabel").grid(row=6, column=1, sticky="w", pady=(5, 0))
+                      style="Muted.TLabel").grid(row=6, column=1, columnspan=2, sticky="w", pady=(5, 0))
             github = self.source_frames["GitHub release"]
             github_form = ttk.Frame(github)
-            github_form.columnconfigure(1, weight=1)
-            github_form.grid(row=0, column=0, sticky="ew", padx=(left_inset, inset))
+            github_form.grid(row=0, column=0, sticky="ew", padx=form_inset)
             self.field(github_form, 0, "github")
             self.field(github_form, 1, "asset_pattern")
+            winget = self.source_frames["WinGet package"]
+            self.field(winget, 0, "winget")
             direct = self.source_frames["Direct download"]
             self.field(direct, 0, "direct_download")
             self.field(direct, 1, "direct_version")
             ttk.Label(direct, text=tr("Leave blank to track the download modification time."),
-                      style="Muted.TLabel").grid(row=2, column=1, sticky="w")
-            self.field(self.source_frames["Local file or folder"], 0, "local_path")
+                      style="Muted.TLabel").grid(row=2, column=1, columnspan=2, sticky="w")
+            local = self.source_frames["Local file or folder"]
+            self.field(local, 0, "local_path")
             ttk.Label(github_form, text=tr("Example: owner/repository and *-windows-x64.zip"), style="Muted.TLabel"
-                      ).grid(row=2, column=1, sticky="w")
+                      ).grid(row=2, column=1, columnspan=2, sticky="w")
             self.add_release_finder(github_form, github)
             self.show_source()
             options = ttk.Frame(tabs, padding=TAB_PADDING)
-            options.columnconfigure(1, weight=1)
             self.add_tab(options, "Download options", "list_checks")
             self.field(options, 0, "filename")
             ttk.Label(options, text=tr("Archive members")).grid(row=1, column=0, sticky="nw", pady=7)
-            self.text_area = text_field(options, row=1, column=1, pady=5, width=40, height=3,
+            self.text_area = text_field(options, row=1, column=1, pady=FORM_ROW_PADDING, width=1, height=3,
                                         undo=True, wrap="none", reserve_space=False)
             self.text_area.insert("1.0", "\n".join(self.data.get("extract", [])))
             ttk.Label(options, text=tr("One filename per line, in publication order."), style="Muted.TLabel"
-                      ).grid(row=2, column=1, sticky="w")
+                      ).grid(row=2, column=1, columnspan=2, sticky="w")
             self.field(options, 3, "sha256")
             self.field(options, 4, "product_version")
             self.field(options, 5, "publish_exe")
@@ -273,14 +308,14 @@ class RecipeEditor(tk.Toplevel):
                 tabs.insert("end", source)
                 self.saved_form = self.form_data()
         if path is not None:
-            self.add_app_info(tabs)
+            item_actions = self.add_app_info(tabs)
         self.error = tk.StringVar(self)
         ttk.Label(frame, textvariable=self.error, wraplength=530, style="EditorError.TLabel"
                   ).grid(row=1, column=0, sticky="ew", pady=(8, 2))
         buttons = ttk.Frame(self.footer)
         buttons.grid(row=0, column=1, sticky="e")
         buttons.columnconfigure((0, 2), weight=1, uniform="actions")
-        buttons.columnconfigure(1, minsize=8)
+        buttons.columnconfigure(1, minsize=BUTTON_GAP)
         self.cancel_button = ttk.Button(buttons, text=tr("Cancel"), compound="left", command=self.destroy)
         self.cancel_button.grid(row=0, column=0, sticky="nsew")
         self.save_button = ttk.Button(buttons, text=tr("Save"), compound="left",
@@ -291,18 +326,32 @@ class RecipeEditor(tk.Toplevel):
         self.bind("<Control-s>", lambda _: self.save())
         self.bind("<Map>", lambda event: self.apply_titlebar() if event.widget is self else None)
         self.apply_theme(palette)
-        width, height = (720, 560) if path is not None else (0, 0)
-        initial_geometry(self, width, height, parent=parent)
+        if not self.raw_editor:
+            self.align_forms((catalog_tab, selector, page, github_form, winget, direct, local, options))
+        if path is not None:
+            # Override the pane width briefly so Tk measures just the tab strip.
+            tabs.configure(width=1)
+            self.update_idletasks()
+            # Clam adds 2 px on each side for the pane border, which the tabs already span.
+            tab_strip_width = tabs.winfo_reqwidth() - 4
+            footer_width = item_actions.winfo_reqwidth() + BUTTON_GAP + buttons.winfo_reqwidth()
+            # Give wider translations room for the tabs without widening the gap between buttons.
+            extra_width = max(0, tab_strip_width - footer_width)
+            for index, button in enumerate(self.buttons.values()):
+                item_actions.columnconfigure(2 * index, minsize=button.winfo_reqwidth() + (extra_width + index) // 2)
+            self.minsize(footer_width + extra_width + 2 * side_padding, self.minsize()[1])
+            tabs.configure(width=0)
+        initial_geometry(self, 720, 560 if path is not None else 0, parent=parent)
         make_modal(self)
-        first.focus_set()
+        tabs.focus_set()
 
     def add_tab(self, area, label, icon):
         self.tabs.add(area, text=tr(label), compound="left")
         self.tab_icons[area] = icon
 
-    def add_footer_actions(self, pane):
+    def add_footer_actions(self, pane, *, sticky="ew"):
         actions = ttk.Frame(self.footer)
-        actions.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        actions.grid(row=0, column=0, sticky=sticky, padx=(0, BUTTON_GAP))
         actions.grid_remove()
         pane.bind("<Map>", lambda _: actions.grid(), add="+")
         pane.bind("<Unmap>", lambda _: actions.grid_remove(), add="+")
@@ -325,12 +374,14 @@ class RecipeEditor(tk.Toplevel):
         self.download_progress = DownloadProgress(panel)
         self.download_progress.grid(row=2, column=0, sticky="ew", padx=12, pady=(8, 0))
         self.download_progress.grid_remove()
-        actions = self.add_footer_actions(info)
-        for action, label in ACTIONS.items():
+        actions = self.add_footer_actions(info, sticky="w")
+        actions.columnconfigure(1, minsize=BUTTON_GAP)
+        for index, (action, label) in enumerate(ACTIONS.items()):
             button = ttk.Button(actions, text=tr(label), compound="left",
                                 command=lambda a=action: self.run_action(a))
-            button.pack(side="left", padx=(0, 6))
+            button.grid(row=0, column=2 * index, sticky="ew")
             self.buttons[action] = button
+        return actions
 
     def set_app_info(self, title, detail, result="", *, error=False):
         self.detail_title.set_text(title)
@@ -371,24 +422,31 @@ class RecipeEditor(tk.Toplevel):
         self.on_action(action)
 
     def field(self, group, row, key, *, choices=None):
-        ttk.Label(group, text=tr(FIELD_LABELS[key])).grid(row=row, column=0, sticky="w", padx=(0, 12))
+        ttk.Label(group, text=tr(FIELD_LABELS[key])).grid(row=row, column=0, sticky="w", padx=(0, FORM_LABEL_GAP))
         value = tk.StringVar(self, value=self.data.get(key, ""))
         self.fields[key] = value
         if choices is None:
-            entry = ttk.Entry(group, textvariable=value, width=49)
+            entry = ttk.Entry(group, textvariable=value, width=1)
         else:
-            entry = combobox(group, textvariable=value, values=choices, width=49)
-        entry.grid(row=row, column=1, sticky="ew", pady=5)
+            entry = combobox(group, textvariable=value, values=choices, width=1)
+        entry.grid(row=row, column=1, sticky="ew", pady=(FORM_ROW_PADDING if row else 0, FORM_ROW_PADDING))
         return entry
 
+    def align_forms(self, forms):
+        label_width = max(label.winfo_reqwidth() for form in forms for label in form.grid_slaves(column=0)
+                          if isinstance(label, ttk.Label)) + FORM_LABEL_GAP
+        for form in forms:
+            form.columnconfigure(0, minsize=label_width)
+            form.columnconfigure(1, weight=1)
+
     def add_release_finder(self, form, group):
-        ttk.Label(form, text=tr("Release channel")).grid(row=3, column=0, sticky="w", padx=(0, 12))
+        ttk.Label(form, text=tr("Release channel")).grid(row=3, column=0, sticky="w", padx=(0, FORM_LABEL_GAP))
         self.release_channel = tk.StringVar(self)
         self.channel_picker = combobox(form, state="readonly", textvariable=self.release_channel,
-                                       values=tuple(tr(label) for label in RELEASE_CHANNELS.values()))
+                                        values=tuple(tr(label) for label in RELEASE_CHANNELS.values()), width=1)
         default_channel = "stable" if "github" in self.data else "all"
         self.channel_picker.current(tuple(RELEASE_CHANNELS).index(self.data.get("release_channel", default_channel)))
-        self.channel_picker.grid(row=3, column=1, sticky="ew", pady=5)
+        self.channel_picker.grid(row=3, column=1, sticky="ew", pady=FORM_ROW_PADDING)
 
         find = self.add_footer_actions(group)
         self.find_releases_button = ttk.Button(find, text=tr("Find releases"), compound="left",
@@ -528,12 +586,19 @@ class RecipeEditor(tk.Toplevel):
                                                    filetypes=[("EXE", "*.exe")]):
             field.set(selected)
 
-    def show_source(self):
-        for name, group in self.source_frames.items():
-            if name == self.source.get():
-                group.grid()
-            else:
-                group.grid_remove()
+    def selected_source(self):
+        return tuple(SOURCE_FIELDS)[self.source_picker.current()]
+
+    def show_source(self, _event=None):
+        selected = self.selected_source()
+        changing_visible_form = any(name != selected and group.winfo_viewable()
+                                    for name, group in self.source_frames.items())
+        with keep_view_visible(self) if changing_visible_form else nullcontext():
+            for name, group in self.source_frames.items():
+                if name == selected:
+                    group.grid()
+                else:
+                    group.grid_remove()
 
     def show_download(self, *_):
         resolver = self.fields["download_resolver"]
@@ -596,7 +661,7 @@ class RecipeEditor(tk.Toplevel):
                 data[key] = value
             else:
                 data.pop(key, None)
-        source = self.source.get()
+        source = self.selected_source()
         if source == "GitHub release" and (channel := self.selected_release_channel()) != "stable":
             data["release_channel"] = channel
         else:
@@ -628,6 +693,8 @@ class RecipeEditor(tk.Toplevel):
                 data.pop("sha256_pattern", None)
         for key in ("id", *required):
             value = self.fields[key].get()
+            if key == "winget":
+                value = value.strip()
             if not value:
                 raise ValueError(message("Enter a value for {key}.", key=message(FIELD_LABELS[key])))
             data[key] = value

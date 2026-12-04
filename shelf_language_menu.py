@@ -7,6 +7,7 @@ import unicodedata
 
 from shelf_i18n import LANGUAGES
 from shelf_menu import DropdownMenu
+from shelf_theme import BUTTON_GAP
 
 
 def search_text(text):
@@ -40,15 +41,16 @@ class LanguageMenu(DropdownMenu):
             column, row = divmod(index, self.rows)
             button = ttk.Button(self.items, text=native, style="LanguageItem.TButton", takefocus=False,
                                 command=lambda c=code: self.choose(c))
-            button.grid(row=row, column=column, sticky="nsew", padx=2, pady=1)
+            button.grid(row=row, column=column, sticky="nsew",
+                        padx=(BUTTON_GAP // 2, 2) if column else (2, BUTTON_GAP // 2), pady=2)
             button.columnconfigure(0, weight=1)
             button.rowconfigure((0, 1), weight=1)
             native_label = ttk.Label(button, text=native, style="Native.Language.TLabel")
             native_label.grid(row=0, column=0, rowspan=2 if native == english else 1,
                               sticky="w", padx=(10, 4), pady=(3, 3 if native == english else 0))
-            check = ttk.Label(button, style="Check.Language.TLabel", width=2, anchor="center")
-            check.grid(row=0, column=1, rowspan=2, padx=(0, 8))
-            labels = [native_label, check]
+            indicator = ttk.Label(button, style="Indicator.Language.TLabel")
+            indicator.place(x=0, y=0, width=3, relheight=1, bordermode="ignore")
+            labels = [native_label, indicator]
             if native != english:
                 subtitle = ttk.Label(button, text=english, style="English.Language.TLabel")
                 subtitle.grid(row=1, column=0, sticky="w", padx=(10, 4), pady=(0, 3))
@@ -82,7 +84,6 @@ class LanguageMenu(DropdownMenu):
             button.state(state)
             for label in self.labels[key]:
                 label.state(state)
-            self.labels[key][1].configure(text="✓" if key == code else "")
 
     def choose(self, code):
         self.dismiss()

@@ -78,7 +78,7 @@ class LocalItem:
 
 def catalog_item(data, *, path=None):
     if isinstance(data, dict) and "local_path" in data:
-        if any(key in data for key in ("type", "github", "page", "download", "direct_download")):
+        if any(key in data for key in ("type", "github", "winget", "page", "download", "direct_download")):
             raise ValueError("Choose one source for a local item.")
         item_id = filename(data["id"])
         if item_id.casefold() == "targets.json":

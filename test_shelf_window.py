@@ -50,6 +50,12 @@ def right_edge(widget):
     return widget.winfo_rootx() + widget.winfo_width()
 
 
+def select_source(editor, source):
+    picker = editor.source_picker
+    picker.current(picker["values"].index(tr(source)))
+    picker.event_generate("<<ComboboxSelected>>")
+
+
 class GatedPage:
     def __init__(self):
         self.entered = Event()
@@ -144,6 +150,12 @@ class DesktopTest(unittest.TestCase):
         self.root.focus_get().event_generate(f"<{key}>")
         self.root.update()
         self.assertIs(self.root.focus_get(), focused, key)
+
+    def click_editor_tab(self, tabs, tab):
+        index = tabs.index(tab)
+        x = next(x for x in range(tabs.winfo_width()) if tabs.tk.call(tabs, "index", f"@{x},12") == index)
+        tabs.event_generate("<Button-1>", x=x, y=12)
+        self.root.update()
 
     def stage_pending_download_for(self, key):
         root = self.ui.jobs[key].cache_root(self.dest)
@@ -245,6 +257,17 @@ class DesktopTest(unittest.TestCase):
             self.assertEqual(read_previous_versions(previous_versions_preference_path()), 1)
             self.root.deiconify()
             self.root.update()
+            x = spinbox.winfo_width() - 20
+            center = spinbox.winfo_height() // 2
+            for y, arrow, value in ((center - 4, "uparrow", "2"), (center + 4, "downarrow", "1")):
+                self.assertTrue(spinbox.identify(x, y).endswith(arrow))
+                self.assertEqual(sum(spinbox.identify(col, y).endswith(arrow)
+                                     for col in range(spinbox.winfo_width())), 23)
+                self.assertEqual(sum(spinbox.identify(x, row).endswith(arrow)
+                                     for row in range(spinbox.winfo_height())), 9)
+                spinbox.event_generate("<ButtonPress-1>", x=x, y=y)
+                spinbox.event_generate("<ButtonRelease-1>", x=x, y=y)
+                self.assertEqual(spinbox.get(), value)
             for event, value in (("<<Increment>>", "2"), ("<<Decrement>>", "1"),
                                  ("<<Decrement>>", "0"), ("<<Decrement>>", "0")):
                 spinbox.event_generate(event)
@@ -325,6 +348,43 @@ class DesktopTest(unittest.TestCase):
             self.right_click_app(second).buttons["Install"].invoke()
             self.assertEqual(launch.call_count, 3)
             check.assert_not_called()
+
+    def test_winget_package_downloads_and_installs_the_verified_local_file(self):
+        self.ui.add_button.invoke()
+        editor = self.ui.editor
+        editor.fields["id"].set("sample")
+        select_source(editor, "WinGet package")
+        editor.fields["winget"].set(" Example.SampleTool ")
+        editor.save()
+        path = self.ui.catalog / "sample.json"
+        key = str(path)
+        self.assertEqual(json.loads(path.read_text()), {"id": "sample", "winget": "Example.SampleTool"})
+        self.assertTrue(self.ui.can_install(self.ui.jobs[key]))
+
+        url = "https://publisher.example/Setup.exe"
+        with (patch("fetch_sources.winget_installer", return_value=("2.0", url, "0" * 64)) as lookup,
+              patch("fetch_sources.open_url", side_effect=download_fixture) as download,
+              patch("shelf_window.os.startfile", create=True) as launch):
+            self.click(self.right_click_app(key).buttons["Install"])
+            self.assertIn("SHA-256 mismatch", self.ui.results[key].detail)
+            launch.assert_not_called()
+
+            lookup.return_value = ("2.0", url, hashlib.sha256(b"fixture").hexdigest())
+            self.click(self.right_click_app(key).buttons["Get updates"])
+            package = self.dest / "sample" / "current" / "Setup.exe"
+            self.assertEqual(package.read_bytes(), b"fixture")
+            launch.assert_not_called()
+            self.click(self.right_click_app(key).buttons["Install"])
+            launch.assert_called_once_with(package, cwd=package.parent)
+            self.assertEqual(download.call_count, 2)
+
+        editor = self.edit_selected("Source")
+        self.assertEqual(editor.selected_source(), "WinGet package")
+        self.assertEqual(editor.fields["winget"].get(), "Example.SampleTool")
+        select_source(editor, "Direct download")
+        editor.fields["direct_download"].set(url)
+        editor.save()
+        self.assertEqual(json.loads(path.read_text()), {"id": "sample", "direct_download": url})
 
     def test_failed_or_canceled_install_does_not_launch(self):
         key = self.keys[0]
@@ -843,7 +903,7 @@ class DesktopTest(unittest.TestCase):
             launch.assert_called_once_with(self.ui.catalog, "opennewwindow")
         self.ui.open_editor(path)
         editor = self.ui.editor
-        self.assertEqual(editor.source.get(), "Local file or folder")
+        self.assertEqual(editor.selected_source(), "Local file or folder")
         editor.fields["category"].set("Utilities")
         editor.save()
         self.assertEqual(json.loads(path.read_text()), {"id": "local", "category": "Utilities", "local_path": "."})
@@ -897,7 +957,7 @@ class DesktopTest(unittest.TestCase):
                 options.language_menu.buttons[code].invoke()
                 self.root.update()
                 self.assertEqual(options.language_button.cget("text"), native)
-                self.assertEqual(options.language_button.winfo_reqheight(), self.ui.more_button.winfo_reqheight())
+                self.assertEqual(options.language_button.winfo_height(), self.ui.more_button.winfo_reqheight())
                 self.assertEqual(read_language(self.ui.language_file), code)
                 self.assertEqual(options.language_heading.cget("text"), tr("Language"))
                 self.assertEqual(options.title(), catalog(code)["Settings"] if code != "en" else "Settings")
@@ -940,7 +1000,9 @@ class DesktopTest(unittest.TestCase):
         editor = self.ui.editor
         captions = {widget.cget("text") for widget in descendants(editor)
                     if isinstance(widget, (ttk.Label, ttk.Button, ttk.Radiobutton))}
-        for source in ("Direct download", "Version source (optional)", "Local file or folder", "Local path", "Browse…"):
+        for source in ("Direct download", "Local file or folder"):
+            self.assertIn(translations[source], editor.source_picker["values"])
+        for source in ("Version source (optional)", "Local path", "Browse…"):
             self.assertIn(translations[source], captions)
         editor.destroy()
 
@@ -1030,8 +1092,10 @@ class DesktopTest(unittest.TestCase):
         self.assertNotEqual(path["text"], long_path)
         x, y = path.winfo_width() // 2, path.winfo_height() // 2
         over_path = (path.winfo_rootx() + x, path.winfo_rooty() + y)
-        off_path = (options.browse_button.winfo_rootx() + 5, path.winfo_rooty() + y)
+        browse = options.browse_button
+        off_path = (browse.winfo_rootx() + 5, browse.winfo_rooty() + 5)
         self.assertIs(path.winfo_containing(*over_path), path)
+        self.assertIs(path.winfo_containing(*off_path), browse)
 
         def tip_visible():
             return any(isinstance(widget, ttk.Label) and widget.winfo_ismapped()
@@ -1053,11 +1117,15 @@ class DesktopTest(unittest.TestCase):
                     self.root.update()
                     self.assertEqual(options.viewport.yview()[1] < 1, scrolls)
                     left_margin = options.language_button.winfo_rootx() - options.winfo_rootx()
-                    right_controls = (options.language_button, options.browse_button, options.app_folder_browse,
+                    right_controls = (options.language_button, options.download_path, options.app_folder_path,
                                       options.save_previous_versions_button, options.mode_buttons["Dark"].master,
                                       next(reversed(options.palette_buttons.values())), options.close_button)
                     for control in right_controls:
                         self.assertEqual(right_edge(options) - right_edge(control), left_margin)
+                    for path, browse in ((options.download_path, options.browse_button),
+                                         (options.app_folder_path, options.app_folder_browse)):
+                        self.assertEqual(browse.winfo_rootx(), path.winfo_rootx())
+                        self.assertGreater(browse.winfo_rooty(), path.winfo_rooty() + path.winfo_height())
                 finally:
                     options.destroy()
 
@@ -1088,6 +1156,8 @@ class DesktopTest(unittest.TestCase):
         self.press_key("Right", modes["Light"])
         self.press_key("Left", modes["System"])
         first, second, third, fourth = tuple(options.palette_buttons.values())[:4]
+        self.assertEqual(second.winfo_rootx() - right_edge(first), 8)
+        self.assertEqual(fourth.winfo_rootx() - right_edge(third), 8)
         first.focus_set()
         self.root.update()
         self.press_key("Right", second)
@@ -1154,6 +1224,7 @@ class DesktopTest(unittest.TestCase):
         options = self.ui.options
         self.root.update()
         trigger, menu = options.language_button, options.language_menu
+        self.assertEqual(trigger.winfo_height(), self.ui.more_button.winfo_height())
         self.assertIs(self.root.grab_current(), options)
         trigger.focus_force()
         x, y = trigger.winfo_rootx(), trigger.winfo_rooty()
@@ -1163,10 +1234,13 @@ class DesktopTest(unittest.TestCase):
         self.root.update()
         self.assertTrue(menu.winfo_viewable())
         self.assert_dropdown_join(trigger, menu, below=True)
+        self.assertEqual(menu.canvas.winfo_height(), menu.items.winfo_reqheight())
+        self.assertFalse(menu.scroll.winfo_viewable())
         self.assertIs(menu.focus_get(), menu.buttons["en"])
         index = menu.codes.index("en")
         first, next_row = menu.codes[index:index + 2]
         right = menu.codes[index + menu.rows]
+        self.assertEqual(menu.buttons[right].winfo_rootx() - right_edge(menu.buttons[first]), 8)
         self.press_key("Down", menu.buttons[next_row])
         self.press_key("Up", menu.buttons[first])
         self.press_key("Right", menu.buttons[right])
@@ -1217,10 +1291,13 @@ class DesktopTest(unittest.TestCase):
         manual.parent.mkdir(parents=True)
         manual.write_text("Example")
         (folder / data["restore_script"]).write_text("Write-Output 'Example'")
+        self.root.deiconify()
         with patch("companion_buttons.os.startfile", create=True) as launch:
             self.ui.open_editor(path)
             dialog = self.ui.editor
+            self.root.update()
             buttons = {str(w.cget("text")): w for w in descendants(dialog) if isinstance(w, ttk.Button)}
+            self.assertEqual(buttons["Edit restore script"].winfo_rootx() - right_edge(buttons["Run restore script"]), 8)
             launch.assert_not_called()
             for label in ("Open companion files", "Open app folder", "Open instructions"):
                 self.assertNotIn(label, buttons)
@@ -1343,12 +1420,22 @@ class DesktopTest(unittest.TestCase):
     def test_checklist_edit_save_and_apply(self):
         path = self.ui.catalog / "setup.json"
         step = {"label": "First", "description": "Original", "powershell": "'one'", "extra": 42}
-        data = {"id": "setup", "type": "checklist", "steps": [step], "software_folder": "old"}
+        data = {"id": "setup", "type": "checklist", "steps": [step], "software_folder": "old",
+                "restore_script": "Restore.ps1", "manual_files": ["Short.txt", "A longer instruction filename.txt"]}
         path.write_text(json.dumps(data))
+        self.root.deiconify()
         self.ui.open_editor(path)
         dialog = self.ui.editor
+        self.assertEqual(dialog.resizable(), (0, 0))
         self.assertEqual(dialog.tabs.tab("current", "text"), "General")
         self.assertIsNone(dialog.picker)
+        dialog.tabs.select(1)
+        self.root.update()
+        self.assertEqual(dialog.save_button.winfo_rootx() - right_edge(dialog.close_button), 8)
+        left = [button for button, icon in dialog.action_icons.items() if icon in ("code_xml", "info")]
+        right = [button for button, icon in dialog.action_icons.items()
+                 if icon in ("edit", "folder_open") and button.winfo_viewable()]
+        self.assertEqual([b.winfo_rootx() - right_edge(a) for a, b in zip(left, right)], [8, 8, 8])
         dialog.label.set("Discard")
         dialog.close_button.invoke()
         self.assertEqual(json.loads(path.read_bytes()), data)
@@ -1431,6 +1518,7 @@ class DesktopTest(unittest.TestCase):
         self.assertFalse(ui.all_buttons["fetch"].winfo_ismapped())
         self.assertFalse(ui.all_buttons["fetch_selected"].winfo_ismapped())
         self.assertTrue(selected.winfo_ismapped() and apply_all.winfo_ismapped())
+        self.assertEqual(apply_all.winfo_rootx() - right_edge(selected), 8)
         self.assertTrue(selected.instate(["disabled"]))
         x, y, w, h = tree.bbox(keys[0], "#0")
         self.assertIn("image", tree.identify_element(x + w // 2, y + h // 2))
@@ -1763,6 +1851,13 @@ class DesktopTest(unittest.TestCase):
         self.root.deiconify()
         self.root.update()
         trigger, menu = self.ui.more_button, self.ui.more_menu
+        first, second = (self.ui.all_buttons[action] for action in ("fetch", "fetch_selected"))
+        for width in (760, 1120):
+            self.root.geometry(f"{width}x680")
+            self.root.update()
+            self.assertEqual(second.winfo_rootx() - right_edge(first), 8)
+            self.assertEqual(self.ui.edit_button.winfo_rootx() - right_edge(self.ui.add_button), 8)
+            self.assertEqual(trigger.winfo_rootx() - right_edge(self.ui.edit_button), 8)
         x, y = trigger.winfo_rootx(), trigger.winfo_rooty()
         with patch("shelf_menu.work_area", return_value=(0, y, x + 1000, y + 1000)):
             menu.arrow.event_generate("<ButtonPress-1>", x=4, y=4)
@@ -1802,6 +1897,9 @@ class DesktopTest(unittest.TestCase):
         second.event_generate("<Motion>", rootx=px + 1, rooty=py)
         self.root.update()
         self.assertIs(self.root.focus_get(), second)
+        lookup = self.ui.style.lookup
+        self.assertEqual(lookup(second.cget("style"), "background", second.state()),
+                         lookup("LanguageItem.TButton", "background", ("focus",)))
         second.event_generate("<Escape>")
         self.root.update()
         self.assertFalse(menu.winfo_viewable())
@@ -1815,6 +1913,9 @@ class DesktopTest(unittest.TestCase):
 
     def test_dropdowns_indicate_focus_with_fills(self):
         self.ui.options_button.invoke()
+        language = self.ui.options.language_button
+        self.root.update_idletasks()
+        self.assertEqual(language.identify(0, 0), "Relf.languageField")
         palette = self.ui.palette
         for menu in (self.ui.more_menu, self.ui.options.language_menu):
             button = menu.master
@@ -1985,15 +2086,17 @@ class DesktopTest(unittest.TestCase):
         self.ui.search.set("beta")
         key = self.keys[1]
         self.ui.options_button.invoke()
-        button = self.ui.options.app_icons_button
+        settings = self.ui.options
+        checkbuttons = [widget.cget("text") for widget in descendants(settings) if isinstance(widget, ttk.Checkbutton)]
+        self.assertNotIn(tr("Show item icons"), checkbuttons)
+        settings.destroy()
         icon_column = self.ui.column_menu.buttons["Item icon"]
         self.root.update()
-        self.assertTrue(button.instate(["!selected"]))
+        self.assertTrue(icon_column.instate(["!selected"]))
         self.assertEqual(tree.bbox(key, "Name")[0], 0)
 
         icon_column.invoke()
         self.root.update()
-        self.assertTrue(button.instate(["selected"]))
         self.assertTrue(icon_column.instate(["selected"]))
         self.assertTrue(self.ui.show_app_icons.get())
         self.assertEqual(tree.get_children(), (key,))
@@ -2020,17 +2123,13 @@ class DesktopTest(unittest.TestCase):
             self.assertIn(image, self.root.image_names())
             self.assertGreater(self.root.tk.call("image", "width", image), 0)
 
-        self.ui.options.destroy()
         second = tk.Toplevel(self.root)
         self.addCleanup(second.destroy)
         reopened = ShelfWindow(second, self.ui.catalog, self.dest, self.ui.targets, appearance_file=self.appearance)
-        reopened.options_button.invoke()
-        restored_button = reopened.options.app_icons_button
         restored_column = reopened.column_menu.buttons["Item icon"]
-        self.assertTrue(restored_button.instate(["selected"]))
         self.assertTrue(restored_column.instate(["selected"]))
         self.assertIn(reopened.tree.item(key, "image")[0], self.root.image_names())
-        restored_button.invoke()
+        restored_column.invoke()
         self.root.update()
         self.assertFalse(reopened.show_app_icons.get())
         self.assertTrue(restored_column.instate(["!selected", "!disabled"]))
@@ -2165,8 +2264,7 @@ class DesktopTest(unittest.TestCase):
             path = Path(key)
             path.write_text(json.dumps({"id": path.stem, **source}))
         self.ui.reload()
-        self.ui.options_button.invoke()
-        self.ui.options.app_icons_button.invoke()
+        self.ui.column_menu.buttons["Item icon"].invoke()
         self.wait_for(lambda: not self.ui.icon_requests)
 
         for key in self.keys:
@@ -2210,9 +2308,7 @@ class DesktopTest(unittest.TestCase):
 
     def test_icon_column_supports_row_context_menu_and_double_click(self):
         self.root.deiconify()
-        self.ui.options_button.invoke()
-        self.ui.options.app_icons_button.invoke()
-        self.ui.options.destroy()
+        self.ui.column_menu.buttons["Item icon"].invoke()
         self.root.update()
         tree = self.ui.tree
         key = self.keys[1]
@@ -2608,7 +2704,7 @@ class DesktopTest(unittest.TestCase):
                         self.assertEqual(button.winfo_rootx() - rail.winfo_rootx(), inset)
                         self.assertEqual(right_edge(rail) - right_edge(button), inset)
                 self.assertEqual(right_edge(rail) - right_edge(toggle), inset)
-                self.assertEqual(toggle.winfo_rootx() - right_edge(options), 3)
+                self.assertEqual(toggle.winfo_rootx() - right_edge(options), 8)
                 left, _, right, _ = options["padding"]
                 self.assertEqual(left, right)
                 self.assertEqual(toggle.winfo_rooty(), options.winfo_rooty())
@@ -2888,11 +2984,14 @@ class DesktopTest(unittest.TestCase):
         field.pack()
         call = field.tk.call
         popup = f"{field}.popdown"
+        scrollbar = f"{popup}.f.sb"
         for below, y in ((True, 100), (False, window.winfo_screenheight() - 100)):
             with self.subTest(below=below):
                 window.geometry(f"+100+{y}")
                 window.update()
-                field.event_generate("<ButtonPress-1>", x=field.winfo_width() - 15, y=12)
+                field.focus_force()
+                window.update()
+                field.event_generate("<Down>")
                 window.update()
                 popup_y = call("winfo", "rooty", popup)
                 height = call("winfo", "height", popup)
@@ -2900,6 +2999,9 @@ class DesktopTest(unittest.TestCase):
                                  field.winfo_rooty() + (field.winfo_height() - 1 if below else 0))
                 self.assertEqual(call("winfo", "width", popup), field.winfo_width())
                 self.assertEqual(call("winfo", "rooty", f"{popup}.f") - popup_y, 0 if below else 1)
+                self.assertTrue(call("winfo", "viewable", scrollbar))
+                self.assertEqual(call("winfo", "rootx", scrollbar) + call("winfo", "width", scrollbar),
+                                 field.winfo_rootx() + field.winfo_width() - 1)
                 call("ttk::combobox::Unpost", field)
                 window.update()
 
@@ -2912,14 +3014,20 @@ class DesktopTest(unittest.TestCase):
         self.ui.open_editor(first)
         editor = self.ui.editor
         combo = next(w for w in descendants(editor) if isinstance(w, ttk.Combobox))
+        entry = combo.master.grid_slaves(row=0, column=1)[0]
+        font = combo.tk.call("font", "actual", entry.cget("font"))
+        self.assertEqual(combo.tk.call("font", "actual", combo.cget("font")), font)
+        self.assertEqual(combo.winfo_reqheight(), entry.winfo_reqheight())
         self.assertEqual(combo["values"], ("audio", "Utilities"))
         self.assertEqual(combo.get(), "Utilities")
         self.root.update()
         combo.tk.call("ttk::combobox::Post", combo)
         self.root.update()
         listing = f"{combo}.popdown.f.l"
+        self.assertEqual(combo.tk.call("font", "actual", combo.tk.call(listing, "cget", "-font")), font)
         self.assertEqual(combo.tk.call(listing, "cget", "-background"), self.ui.palette.surface)
-        self.assertEqual(combo.tk.call(listing, "cget", "-selectbackground"), editor.detail.cget("selectbackground"))
+        self.assertEqual(combo.tk.call(listing, "cget", "-selectbackground"),
+                         self.ui.style.lookup("LanguageItem.TButton", "background", ("focus",)))
         self.assertEqual(combo.tk.call(listing, "cget", "-selectforeground"), editor.detail.cget("selectforeground"))
         combo.tk.call("event", "generate", listing, "<Up>")
         combo.tk.call("event", "generate", listing, "<Return>")
@@ -2927,6 +3035,119 @@ class DesktopTest(unittest.TestCase):
         combo.set("New category")
         editor.save()
         self.assertEqual(json.loads(first.read_text())["category"], "New category")
+
+    def test_add_and_edit_item_tabs_leave_first_fields_unselected(self):
+        self.root.deiconify()
+        for button in (self.ui.add_button, self.ui.edit_button):
+            with self.subTest(dialog=button.cget("text")):
+                button.invoke()
+                self.root.update()
+                editor = self.ui.editor
+                tabs = editor.tabs
+                tabs_by_name = {tabs.tab(tab, "text"): tab for tab in tabs.tabs()}
+                editor.fields["filename"].set("archive.zip")
+                self.assertEqual(tabs.select(), tabs_by_name["General"])
+                self.assertIs(editor.focus_lastfor(), tabs)
+                editor.focus_force()
+                tabs.focus_set()
+                self.root.update()
+                for name in ("Download options", "Source", "General"):
+                    current = tabs.nametowidget(tabs.select())
+                    first = next(w for w in descendants(current) if isinstance(w, ttk.Entry))
+                    self.press_key("Tab", first)
+                    self.click_editor_tab(tabs, tabs_by_name[name])
+                    self.assertEqual(tabs.select(), tabs_by_name[name])
+                    self.assertIs(editor.focus_get(), tabs)
+                    selected = tabs.nametowidget(tabs.select())
+                    field = next(w for w in descendants(selected) if isinstance(w, ttk.Entry))
+                    self.assertFalse(field.selection_present())
+                editor.cancel_button.invoke()
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows tab presentation")
+    def test_editor_tab_switch_reveals_the_pane_and_its_footer_together(self):
+        self.root.deiconify()
+        editor = self.edit_selected()
+        select_source(editor, "GitHub release")
+        self.root.update()
+        tabs = editor.tabs
+        source = next(index for index, tab in enumerate(tabs.tabs()) if tabs.tab(tab, "text") == "Source")
+        x = next(x for x in range(tabs.winfo_width()) if tabs.tk.call(tabs, "index", f"@{x},12") == source)
+        captured, revealed = [], []
+
+        def view():
+            selected = tabs.select()
+            self.assertTrue(tabs.nametowidget(selected).winfo_viewable())
+            return (tabs.tab(selected, "text"), editor.find_releases_button.winfo_viewable(),
+                    editor.buttons["fetch"].winfo_viewable())
+
+        def capture(window):
+            self.assertIs(window, editor)
+            captured.append(view())
+            return 1
+
+        with (patch("shelf_paint._cover_client", side_effect=capture),
+              patch("shelf_paint._user.DestroyWindow", side_effect=lambda _: revealed.append(view()))):
+            tabs.event_generate("<Button-1>", x=x, y=12)
+            tabs.focus_force()
+            self.root.update()
+            tabs.event_generate("<Right>")
+            tabs.event_generate("<Control-Shift-Tab>")
+
+        general, source, info = ("General", False, False), ("Source", True, False), ("Item info", False, True)
+        self.assertEqual(captured, [general, source, info])
+        self.assertEqual(revealed, [source, info, source])
+        self.assertIs(self.root.focus_get(), tabs)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows source form presentation")
+    def test_source_type_switch_reveals_the_form_and_its_footer_together(self):
+        self.root.deiconify()
+        editor = self.edit_selected("Source")
+        self.root.update()
+        picker = editor.source_picker
+        self.assertTrue(picker.instate(["readonly"]))
+        self.assertEqual(picker["values"], ("Publisher page", "GitHub release", "WinGet package",
+                                            "Direct download", "Local file or folder"))
+        captured, revealed = [], []
+
+        def view():
+            forms = [name for name, frame in editor.source_frames.items() if frame.winfo_viewable()]
+            self.assertEqual(len(forms), 1)
+            return forms[0], editor.find_releases_button.winfo_viewable(), picker.selection_present()
+
+        def capture(window):
+            self.assertIs(window, editor)
+            captured.append(view())
+            return 1
+
+        page, github = ("Publisher page", False, False), ("GitHub release", True, False)
+        winget = ("WinGet package", False, False)
+        direct, local = ("Direct download", False, False), ("Local file or folder", False, False)
+        picker.focus_force()
+        self.root.update()
+        with (patch("shelf_paint._cover_client", side_effect=capture),
+              patch("shelf_paint._user.DestroyWindow", side_effect=lambda _: revealed.append(view()))):
+            picker.event_generate("<Down>")
+            self.root.update()
+            listing = f"{picker}.popdown.f.l"
+            self.assertTrue(picker.tk.call("winfo", "viewable", listing))
+            picker.tk.call("event", "generate", listing, "<Down>")
+            picker.tk.call("event", "generate", listing, "<Return>")
+            self.root.update()
+            self.assertEqual(view(), github)
+
+            picker.event_generate("<ButtonPress-1>", x=picker.winfo_width() - 15, y=12)
+            self.root.update()
+            call = picker.tk.call
+            x, y, _, height = map(int, picker.tk.splitlist(call(listing, "bbox", 2)))
+            for sequence in ("<ButtonPress-1>", "<ButtonRelease-1>"):
+                call("event", "generate", listing, sequence, "-x", x + 5, "-y", y + height // 2)
+            self.root.update()
+            self.assertEqual(view(), winget)
+            for source in ("Direct download", "Local file or folder", "Publisher page", "Publisher page"):
+                select_source(editor, source)
+
+        self.assertEqual(captured, [page, github, winget, direct, local])
+        self.assertEqual(revealed, [github, winget, direct, local, page])
 
     def test_edit_item_text_selection_matches_item_info_in_both_modes(self):
         self.root.deiconify()
@@ -2961,12 +3182,8 @@ class DesktopTest(unittest.TestCase):
                                         lookup(style, "fieldbackground", state))
                     self.assertEqual(lookup(style, "selectbackground", state), selection_bg)
                     self.assertEqual(lookup(style, "selectforeground", state), selection_fg)
-                    expected_field = "Relf.comboField" if key == "category" else "Entry.field"
+                    expected_field = "Relf.comboField" if key == "category" else "Relf.entryField"
                     self.assertEqual(self.ui.style.layout(style)[0][0], expected_field)
-                    if key != "category":
-                        self.assertEqual(lookup(style, "bordercolor", state), palette.line)
-                        self.assertEqual(lookup(style, "lightcolor", state), palette.surface)
-                        self.assertEqual(lookup(style, "darkcolor", state), palette.surface)
             editor.tabs.select(filename.master)
             self.root.update()
             self.assertEqual(right_edge(multiline), right_edge(filename))
@@ -3545,15 +3762,16 @@ class DesktopTest(unittest.TestCase):
         self.ui.open_editor(path)
         self.root.update()
         editor = self.ui.editor
+        self.assertIs(editor.focus_lastfor(), editor.tabs)
         editor.tabs.focus_force()
         self.press_key("Right", editor.tabs)
         self.assertEqual(editor.tabs.tab("current", "text"), "Checklist")
         self.press_key("Tab", editor.listing)
         self.press_key("Down", editor.listing)
         self.assertEqual(editor.listing.selection(), ("1",))
-        self.press_key("Shift-Tab", editor.tabs)
-        self.press_key("Left", editor.tabs)
+        self.click_editor_tab(editor.tabs, 0)
         self.assertEqual(editor.tabs.tab("current", "text"), "General")
+        self.assertIs(editor.focus_get(), editor.tabs)
 
         editor.picker.focus_set()
         self.root.update()
@@ -3675,7 +3893,7 @@ class DesktopTest(unittest.TestCase):
                         self.assertEqual(self.root.tk.call(image, "get", 0, 0), rgb)
                     self.assertEqual(self.ui.style.lookup("Treeview", "background", ["selected", "focus"]),
                                      palette.selection)
-                    self.assertEqual(self.ui.style.lookup(button_style, "background", ["focus"]), palette.selection)
+                    self.assertEqual(self.ui.style.lookup(button_style, "background", ["focus"]), palette.line)
                     for menu in (self.ui.app_menu, self.ui.column_menu, self.ui.more_menu):
                         self.assertEqual(self.ui.style.lookup(menu.border.cget("style"), "background"), palette.line)
                     self.assertEqual(read_appearance(self.appearance), (mode, name))
@@ -3701,6 +3919,33 @@ class DesktopTest(unittest.TestCase):
         self.assertEqual(read_appearance(self.appearance), ("Dark", "Slate mint"))
 
     @unittest.skipUnless(sys.platform == "win32", "Window opacity is staged on Windows")
+    def test_item_editors_keep_their_first_native_frame(self):
+        self.root.deiconify()
+        self.root.update()
+        update_idletasks = tk.Toplevel.update_idletasks
+
+        def frame(window):
+            return window.tk.call("wm", "frame", window)
+
+        for path in (None, Path(self.keys[0])):
+            with self.subTest(path=path):
+                frames = set()
+
+                def observe(window):
+                    update_idletasks(window)
+                    if window.winfo_ismapped():
+                        frames.add(frame(window))
+
+                with patch.object(tk.Toplevel, "update_idletasks", observe):
+                    self.ui.open_editor(path)
+                editor = self.ui.editor
+                try:
+                    self.assertEqual(frames, {frame(editor)})
+                    self.assertEqual(editor.resizable(), (0, 0))
+                finally:
+                    editor.destroy()
+
+    @unittest.skipUnless(sys.platform == "win32", "Window opacity is staged on Windows")
     def test_editor_is_populated_and_positioned_when_revealed(self):
         path = Path(self.keys[0])
         recipe = json.loads(path.read_text())
@@ -3718,6 +3963,7 @@ class DesktopTest(unittest.TestCase):
         def observe(window, *args):
             if args == ("-alpha", 1):
                 self.assertEqual(float(attributes(window, "-alpha")), 0)
+                self.assertEqual(window.resizable(), (0, 0))
                 catalog = window.nametowidget(window.tabs.select())
                 fields.extend(w for w in catalog.winfo_children() if isinstance(w, ttk.Entry) and w.winfo_viewable())
                 labels = {w.cget("text") for w in catalog.winfo_children()
@@ -3734,14 +3980,127 @@ class DesktopTest(unittest.TestCase):
             self.root.update()
         editor = self.ui.editor
         self.assertEqual(revealed, [geometry(editor)])
-        self.assertIs(editor.focus_lastfor(), fields[0])
+        self.assertIs(editor.focus_lastfor(), editor.tabs)
         editor.cancel_button.invoke()
         self.assertIsNone(self.ui.editor)
+
+    def test_edit_item_cannot_shrink_past_the_footer_buttons(self):
+        self.root.deiconify()
+        for language in LANGUAGES:
+            with self.subTest(language=language):
+                self.ui.change_language(language)
+                editor = self.edit_selected("Item info")
+                buttons = (editor.buttons["fetch"], editor.buttons["verify"], editor.cancel_button, editor.save_button)
+                pairs = tuple(zip(buttons, buttons[1:]))
+                editor.geometry(f"860x{editor.winfo_height()}")
+                self.root.update()
+                tabs = editor.tabs
+                last_tab = tabs.index("end") - 1
+                tab_y = tabs.nametowidget(tabs.select()).winfo_y() // 2
+                last_tab_end = max(x for x in range(tabs.winfo_width())
+                                   if tabs.tk.call(tabs, "index", f"@{x},{tab_y}") == last_tab) + 1
+                wide_gaps = [b.winfo_rootx() - right_edge(a) for a, b in pairs]
+
+                editor.geometry(f"300x{editor.winfo_height()}")
+                self.root.update()
+                minimum_gaps = [b.winfo_rootx() - right_edge(a) for a, b in pairs]
+
+                self.assertEqual(wide_gaps[0], wide_gaps[2])
+                self.assertGreater(wide_gaps[1], wide_gaps[0])
+                self.assertEqual(minimum_gaps, [8, 8, 8])
+                self.assertEqual(editor.footer.winfo_rootx(), buttons[0].winfo_rootx())
+                self.assertEqual(right_edge(editor.footer), right_edge(buttons[-1]))
+                for button in buttons:
+                    self.assertTrue(button.winfo_viewable())
+                    self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth())
+                self.assertEqual(tabs.tk.call(tabs, "index", f"@{last_tab_end - 1},{tab_y}"), last_tab)
+            if self.ui.editor is not None:
+                self.ui.editor.destroy()
+
+    def test_recipe_fields_align_and_fill_the_available_width(self):
+        self.root.deiconify()
+        self.root.update()
+        for language, path in (("en", Path(self.keys[0])), ("zh", Path(self.keys[0])), ("de", None)):
+            with self.subTest(language=language, editing=path is not None):
+                self.ui.change_language(language)
+                self.ui.open_editor(path)
+                editor = self.ui.editor
+                tabs = {editor.tabs.tab(tab, "text"): tab for tab in editor.tabs.tabs()}
+                for window_width in (None, 520, 860, 300 if path is not None else 440):
+                    with self.subTest(window_width=window_width):
+                        if window_width is not None:
+                            editor.geometry(f"{window_width}x560")
+                        self.root.update()
+                        bounds = set()
+                        for name in ("General", "Download options", "Source"):
+                            pane = editor.nametowidget(tabs[tr(name)])
+                            editor.tabs.select(pane)
+                            for source in editor.source_frames if name == "Source" else (None,):
+                                if source is not None:
+                                    select_source(editor, source)
+                                self.root.update()
+                                inputs = [widget for widget in descendants(pane)
+                                          if isinstance(widget, ttk.Entry) and widget.winfo_viewable()]
+                                self.assertTrue(inputs)
+                                if name == "General":
+                                    running_exe = next(widget for widget in inputs
+                                                       if widget["textvariable"] == str(editor.fields["running_exe"]))
+                                    inset = pane.winfo_pixels(pane["padding"][0])
+                                    self.assertEqual(right_edge(running_exe), right_edge(pane) - inset)
+                                    browse = editor.browse_button
+                                    self.assertTrue(browse.winfo_viewable())
+                                    self.assertLessEqual(right_edge(browse), right_edge(pane) - inset)
+                                    self.assertEqual(browse.winfo_rootx(), running_exe.winfo_rootx())
+                                    self.assertLessEqual(running_exe.winfo_rooty() + running_exe.winfo_height(),
+                                                         browse.winfo_rooty())
+                                if name == "Download options":
+                                    inputs.append(editor.text_area.master)
+                                bounds.update((widget.winfo_rootx(), widget.winfo_width()) for widget in inputs)
+                        self.assertEqual(len(bounds), 1, bounds)
+                editor.destroy()
+
+    def test_recipe_fields_share_input_height_and_tab_top_margin(self):
+        self.root.deiconify()
+        editor = self.edit_selected()
+        tabs = editor.tabs
+        panes = {tabs.tab(tab, "text"): tabs.nametowidget(tab) for tab in tabs.tabs()}
+        self.root.update()
+        first = min((widget for widget in descendants(panes["General"]) if isinstance(widget, ttk.Entry)),
+                    key=lambda widget: widget.winfo_rooty())
+        top, height = first.winfo_rooty(), first.winfo_height()
+        for name in ("General", "Download options", "Source", "Item info"):
+            with self.subTest(tab=name):
+                pane = panes[name]
+                tabs.select(pane)
+                self.root.update()
+                if name == "Item info":
+                    self.assertEqual(editor.detail_title.master.winfo_rooty(), top)
+                    continue
+                inputs = [widget for widget in descendants(pane)
+                          if isinstance(widget, ttk.Entry) and widget.winfo_viewable()]
+                self.assertEqual(min(widget.winfo_rooty() for widget in inputs), top)
+                self.assertEqual({widget.winfo_height() for widget in inputs}, {height})
+
+        tabs.select(panes["Source"])
+        self.root.update()
+        source_top = None
+        for name, group in editor.source_frames.items():
+            with self.subTest(source=name):
+                select_source(editor, name)
+                self.root.update()
+                inputs = [widget for widget in descendants(group)
+                          if isinstance(widget, ttk.Entry) and widget.winfo_viewable()]
+                first_top = min(widget.winfo_rooty() for widget in inputs)
+                if source_top is None:
+                    source_top = first_top
+                self.assertEqual(first_top, source_top)
+                self.assertEqual({widget.winfo_height() for widget in inputs}, {height})
 
     def test_editor_footer_buttons_share_the_larger_size(self):
         self.root.deiconify()
         self.root.update()
         self.ui.add_button.invoke()
+        self.assertEqual(self.ui.editor.resizable(), (0, 0))
         save = self.ui.editor.save_button
         cancel = next(w for w in save.master.winfo_children() if w.cget("text") == tr("Cancel"))
         for label in (tr("Save"), "Save the application settings"):
@@ -3784,8 +4143,7 @@ class DesktopTest(unittest.TestCase):
         ):
             with self.subTest(tab=tab, source=source):
                 tabs.select(next(page for page in tabs.tabs() if tabs.tab(page, "text") == tab))
-                editor.source.set(source)
-                editor.show_source()
+                select_source(editor, source)
                 self.root.update()
                 for control in (find, status, *editor.buttons.values()):
                     self.assertEqual(bool(control.winfo_viewable()), control in visible)
@@ -4705,6 +5063,7 @@ class DesktopTest(unittest.TestCase):
             self.ui.check_relf_updates(manual=False)
             notice = self.ui.relf_update_button
             self.wait_for(notice.winfo_ismapped)
+            self.assertEqual(self.ui.relf_refresh_button.winfo_rootx() - right_edge(notice), 8)
             previous_tip = hover_notice(notice, previous.version)
             check.side_effect = check_latest
             stage.side_effect = stage_latest
@@ -5112,8 +5471,7 @@ class DesktopTest(unittest.TestCase):
     def test_release_channel_dropdown_follows_light_and_dark_palettes(self):
         self.root.deiconify()
         editor = self.edit_selected("Source")
-        editor.source.set("GitHub release")
-        editor.show_source()
+        select_source(editor, "GitHub release")
         field = editor.channel_picker
         popup = f"{field}.popdown"
         listing = f"{popup}.f.l"
@@ -5133,19 +5491,23 @@ class DesktopTest(unittest.TestCase):
                 self.assertEqual(call(popup, "cget", "-background"), palette.line)
                 self.assertEqual(call(listing, "cget", "-background"), palette.surface)
                 self.assertEqual(call(listing, "cget", "-foreground"), palette.text)
-                self.assertEqual(call(listing, "cget", "-selectbackground"), palette.selection)
+                hover = self.ui.style.lookup("LanguageItem.TButton", "background", ("focus",))
+                self.assertEqual(call(listing, "cget", "-selectbackground"), hover)
+                self.assertEqual(int(call(listing, "cget", "-selectborderwidth")), 0)
+                labels = tuple(f"\u2003{value}" for value in field["values"])
+                self.assertEqual(call(listing, "get", 0, "end"), labels)
                 self.assertEqual(call(listing, "cget", "-selectforeground"), palette.text)
                 current = field.current()
                 call("event", "generate", listing, "<Down>")
                 call("event", "generate", listing, "<Return>")
                 self.root.update()
                 self.assertEqual(field.current(), current + 1)
+                self.assertFalse(field.selection_present())
 
     def test_release_results_fit_the_source_tab_with_or_without_a_scrollbar(self):
         self.root.deiconify()
         editor = self.edit_selected("Source")
-        editor.source.set("GitHub release")
-        editor.show_source()
+        select_source(editor, "GitHub release")
         results, tree = editor.release_results, editor.release_tree
         results.grid()
         tree.insert("", "end", values=("v1.0.0", "Stable", "tool.bin"))
@@ -5224,8 +5586,7 @@ class DesktopTest(unittest.TestCase):
     def test_find_github_releases_saves_channel_and_app_list_searches_versions(self):
         first, _ = self.keys
         editor = self.edit_selected("Source")
-        editor.source.set("GitHub release")
-        editor.show_source()
+        select_source(editor, "GitHub release")
         editor.fields["github"].set("owner/tool")
         editor.fields["asset_pattern"].set("*.bin")
         self.assertEqual(editor.selected_release_channel(), "all")
@@ -5779,8 +6140,7 @@ class DesktopTest(unittest.TestCase):
     def test_add_github_then_edit_source_and_keep_download_settings(self):
         self.ui.add_button.invoke()
         editor = self.ui.editor
-        editor.source.set("GitHub release")
-        editor.show_source()
+        select_source(editor, "GitHub release")
         self.assertEqual(editor.channel_picker.get(), tr("Include all prereleases"))
         editor.fields["id"].set("new-tool")
         editor.fields["github"].set("owner/tool")
@@ -5797,8 +6157,7 @@ class DesktopTest(unittest.TestCase):
         self.ui.edit_button.invoke()
         editor = self.ui.editor
         self.assertEqual(editor.selected_release_channel(), "all")
-        editor.source.set("Publisher page")
-        editor.show_source()
+        select_source(editor, "Publisher page")
         for key, value in {"page": "https://example.org", "version_pattern": "v([0-9.]+)",
                            "download": "https://example.org/files.zip"}.items():
             editor.fields[key].set(value)
@@ -6068,8 +6427,7 @@ class DesktopTest(unittest.TestCase):
         path.write_text(json.dumps(data))
         self.ui.reload()
         editor = self.edit_selected()
-        editor.source.set("GitHub release")
-        editor.show_source()
+        select_source(editor, "GitHub release")
         editor.fields["github"].set("example/live-image")
         editor.fields["asset_pattern"].set("live-*.iso")
         editor.save()

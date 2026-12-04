@@ -37,6 +37,7 @@ PORTABLE_ARCHIVES = {".zip", ".7z", ".rar"}
 CONFIG_SUFFIXES = {".ini", ".cfg", ".conf", ".config", ".toml"}
 NAMED_CONFIG_SUFFIXES = CONFIG_SUFFIXES | {".xml", ".json", ".yaml", ".yml", ".properties", ".prefs"}
 MAX_INSTALLER_VERSION_DOWNLOAD = 32 * 1024 * 1024
+_WINGET_ID_PART = r'[^.\s\\/:*?"<>|\x00-\x1f]{1,32}'
 _github_reset = 0
 _github_lock = Lock()
 defer_github_checks = ContextVar("defer_github_checks", default=False)
@@ -171,6 +172,56 @@ class Release:
     source_folder: str = ""
     release_type: str = ""
     published_at: str = ""
+
+
+def winget_installer(package):
+    winget = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WindowsApps" / "winget.exe"
+    unavailable = "WinGet is unavailable. Install or update App Installer to use WinGet packages."
+    if os.name != "nt" or not winget.is_absolute():
+        raise ValueError(unavailable)
+    args = [winget, "show", "--id", package, "--exact", "--source", "winget", "--disable-interactivity", "--nowarn"]
+    try:
+        with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              encoding="utf-8", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW) as process:
+            deadline = monotonic() + 45
+            try:
+                while True:
+                    check_canceled()
+                    try:
+                        output, _ = process.communicate(timeout=0.25)
+                        break
+                    except subprocess.TimeoutExpired:
+                        if monotonic() >= deadline:
+                            raise TimeoutError("WinGet did not finish looking up the package.")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
+    except FileNotFoundError as exc:
+        raise ValueError(unavailable) from exc
+    if process.returncode:
+        code = process.returncode & 0xffffffff
+        if code == 0x8a150014:
+            raise ValueError(message("WinGet package not found: {package}", package=package))
+        raise ValueError(message("WinGet lookup failed for {package} ({code}).",
+                                 package=package, code=f"0x{code:08X}"))
+
+    # WinGet localizes its labels. The version follows the package identity, and the final section contains
+    # the selected installer's URL and SHA-256 on consecutive indented lines.
+    lines = output.splitlines()
+    identity = f" [{package.casefold()}]"
+    version_line = next((value for heading, value in zip(lines, lines[1:])
+                         if heading and not heading[0].isspace() and heading.rstrip().casefold().endswith(identity)), "")
+    version = re.fullmatch(r"[^:：]+[:：]\s*(\S.*)", version_line.rstrip())
+    if version:
+        last_heading = max(i for i, line in enumerate(lines) if line and not line[0].isspace())
+        details = lines[last_heading + 1:]
+        for url_line, hash_line in zip(details, details[1:]):
+            url_match = re.fullmatch(r"  \S.* (https?://\S+)", url_line.rstrip())
+            hash_match = re.fullmatch(r"  \S.* ([0-9a-fA-F]{64})", hash_line.rstrip())
+            if url_match and hash_match:
+                return version[1], source_url(url_match[1]), sha256(hash_match[1])
+    raise ValueError(message("WinGet found no installer URL with SHA-256 for {package}.", package=package))
 
 
 RELEASE_TYPES = {"stable": "Stable", "preview": "Preview", "alpha": "Alpha", "beta": "Beta",
@@ -356,6 +407,7 @@ class Recipe:
     running_exe: Path | None = None
     icon_exe: Path | None = None
     release_channel: str = "stable"
+    winget: str = ""
 
     @classmethod
     def read(cls, path):
@@ -403,6 +455,7 @@ class Recipe:
             raise ValueError("A Start menu shortcut requires a published executable")
         checksum = sha256(data["sha256"]) if "sha256" in data else None
         github = data.get("github", "")
+        winget = ""
         release_channel = data.get("release_channel", "stable")
         if "release_channel" in data and (not github or not isinstance(release_channel, str)
                                            or release_channel not in RELEASE_CHANNELS):
@@ -418,7 +471,18 @@ class Recipe:
             elif direct_version not in ("file_version", "qt_installer") and not (
                     checksum and re.fullmatch(r"[0-9][a-zA-Z0-9. -]{0,63}", direct_version)):
                 raise ValueError("Use an installer version source or pin a named release by SHA-256")
-        if "direct_download" in data:
+        if "winget" in data:
+            if any(key in data for key in ("local_path", "direct_download", "github", "asset_pattern", "page",
+                                           "version_pattern", "download", "download_resolver", "sha256_pattern")):
+                raise ValueError("Use one source per recipe")
+            value = data["winget"]
+            winget = value.strip() if isinstance(value, str) else ""
+            if (len(winget) > 128 or winget.startswith("-")
+                    or not re.fullmatch(rf"{_WINGET_ID_PART}(?:\.{_WINGET_ID_PART}){{1,7}}", winget)):
+                raise ValueError("Enter a WinGet package ID such as 7zip.7zip.")
+            if "filename" in data:
+                archive = filename(data["filename"])
+        elif "direct_download" in data:
             if any(key in data for key in ("github", "page", "version_pattern", "download", "download_resolver", "sha256_pattern")):
                 raise ValueError("Use one source per recipe")
             download = source_url(data["direct_download"])
@@ -487,7 +551,7 @@ class Recipe:
                    download_resolver=resolver, extract_folder=extract_folder, shortcut=shortcut,
                    apply_custom_settings=apply_settings, settings_files=settings, updates_disabled=updates_disabled,
                    direct_version=direct_version, companions=companions, iso_mirror=iso_mirror,
-                   release_channel=release_channel,
+                   release_channel=release_channel, winget=winget,
                    running_exe=running_executable(data),
                    icon_exe=configured_executable(data.get("icon_exe", ""), "Enter the full path to the icon EXE file."),
                    companion_dir=path.parent / "companions" / path.stem if path is not None else None, **metadata)
@@ -527,7 +591,8 @@ class Recipe:
                   ("page", "version_pattern", "download", "archive", "extract")}
         fields["id"] = self.id if recipe_id is None else recipe_id
         fields.update({key: getattr(self, key) for key in
-                       ("github", "asset_pattern", "checksum", "sha256_pattern", "download_resolver", "extract_folder", "direct_version")
+                       ("github", "asset_pattern", "checksum", "sha256_pattern", "download_resolver", "extract_folder",
+                        "direct_version", "winget")
                        if getattr(self, key)})
         if self.publish_exe:
             fields["publish_exe"] = self.publish_exe
@@ -539,6 +604,14 @@ class Recipe:
         return any(saved == self.fingerprint(value) for value in (self.id, *self.previous_ids))
 
     def resolve(self):
+        if self.winget:
+            version, download, checksum = winget_installer(self.winget)
+            if self.checksum and self.checksum != checksum:
+                raise ValueError("WinGet and recipe checksums disagree")
+            archive = filename(self.archive or unquote(urlsplit(download).path.rsplit("/", 1)[-1]))
+            if self.extract and archive.casefold() == "files":
+                raise ValueError("The archive filename conflicts with the extraction folder")
+            return Release(version, download, archive, checksum)
         snapshot = github_snapshot_release(self)
         if snapshot is not None:
             return snapshot
