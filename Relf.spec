@@ -1,6 +1,8 @@
 import os
 from pathlib import Path
 import re
+import sys
+from importlib.metadata import distribution
 from runpy import run_path
 
 from PyInstaller.utils.win32.versioninfo import (
@@ -22,9 +24,15 @@ metadata = VSVersionInfo(
     ])]), VarFileInfo([VarStruct('Translation', [0x0409, 1200])])],
 )
 
+pyinstaller = distribution('pyinstaller')
+bootloader_license = next(path for path in pyinstaller.files if path.name == 'COPYING.txt')
+
 data = [
     (str(root / 'assets'), 'assets'), (str(root / 'locales' / '*.json'), 'locales'),
     (str(root / 'replace_relf.ps1'), '.'),
+    (str(root / 'LICENSE'), 'licenses'),
+    (str(Path(sys.base_prefix) / 'LICENSE.txt'), 'licenses'),
+    (str(pyinstaller.locate_file(bootloader_license)), 'licenses'),
 ]
 topic = os.environ.get('RELF_UPDATE_TOPIC')
 if topic:
