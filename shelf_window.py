@@ -14,6 +14,7 @@ from queue import Empty, Queue
 import re
 import sys
 from threading import Event, Lock, Thread
+from time import monotonic
 import tkinter as tk
 from tkinter import font as tkfont, ttk
 from urllib.parse import urlsplit
@@ -86,7 +87,7 @@ ASSETS = Path(__file__).resolve().parent / "assets"
 CHECK_RELF_UPDATES = "Check for Relf updates"
 CLOSE_RUNNING_APPS = "Close running apps"
 RELF_UPDATE_CHECK_MS = 24 * 60 * 60 * 1000
-RELF_UPDATE_BUSY_RETRY_MS = 60 * 1000
+RELF_UPDATE_RETRY_MS = 60 * 1000
 
 
 DELETE_ICONS = {DELETE: "close", FOLDER: "folder_x"}
@@ -432,6 +433,8 @@ class ShelfWindow:
         self.relf_pending = self.relf_staging = None
         self.relf_update_cancel = Event()
         self.relf_announcements = Queue()
+        self.relf_announced_version = None
+        self.relf_next_check_at = 0
         self.relf_feed_stopped = Event()
         root.title("Relf")
         if sys.platform == "win32":
@@ -1435,9 +1438,13 @@ class ShelfWindow:
                     version = self.relf_announcements.get_nowait()
                 except Empty:
                     break
-                if version is None or is_newer_version(version, pending_version):
+                if version is None:
                     check = True
-            if check:
+                elif is_newer_version(version, self.relf_announced_version or pending_version):
+                    self.relf_announced_version = version
+                    self.clear_relf_update()
+                    check = True
+            if check or monotonic() >= self.relf_next_check_at:
                 self.check_relf_updates(manual=False)
         self.relf_check_timer = self.root.after(500, self.poll_relf_announcements)
 
@@ -1445,7 +1452,7 @@ class ShelfWindow:
         if relf_executable() is None:
             return
         self.check_relf_updates(manual=False)
-        delay = RELF_UPDATE_BUSY_RETRY_MS if self.busy or self.relf_dialog is not None else RELF_UPDATE_CHECK_MS
+        delay = RELF_UPDATE_RETRY_MS if self.busy or self.relf_dialog is not None else RELF_UPDATE_CHECK_MS
         self.relf_check_timer = self.root.after(delay, self.check_relf_updates_periodically)
 
     def check_relf_updates(self, *, manual=True):
@@ -1491,6 +1498,8 @@ class ShelfWindow:
     def finish_relf_checking(self):
         self.finish_relf_refresh()
         self.relf_checking = self.relf_check_manual = False
+        delay = RELF_UPDATE_RETRY_MS if self.relf_announced_version is not None else RELF_UPDATE_CHECK_MS
+        self.relf_next_check_at = monotonic() + delay / 1000
         if self.relf_pending is not None:
             self.relf_update_button.grid()
         self.controls()
@@ -1527,11 +1536,14 @@ class ShelfWindow:
         if self.exiting:
             self.finish_relf_checking()
             return
+        announced = self.relf_announced_version
         if error is not None:
             warning = message("Could not check for Relf updates: {error}", error=error_detail(error))
             self.relf_check_warning = warning
-            if isinstance(error, RelfUpdateRateLimited) and self.relf_latest_update is not None:
-                self.stage_relf_release(executable, self.relf_latest_update)
+            cached_update = self.relf_latest_update
+            if (isinstance(error, RelfUpdateRateLimited) and cached_update is not None
+                    and (announced is None or not is_newer_version(announced, cached_update.version))):
+                self.stage_relf_release(executable, cached_update)
                 return
             if self.relf_check_manual and not self.busy:
                 self.set_status(warning.template, **warning.params)
@@ -1539,6 +1551,12 @@ class ShelfWindow:
             self.finish_relf_checking()
             return
         version, update = latest
+        # GitHub can briefly return the previous release after a signed announcement.
+        if announced is not None and (update is None or is_newer_version(announced, update.version)):
+            if not self.busy:
+                self.set_status("Checking for Relf updates…", transient=True)
+            self.finish_relf_checking()
+            return
         version = version or self.relf_latest_version
         if (version, update) != (self.relf_latest_version, self.relf_latest_update):
             self.relf_latest_version, self.relf_latest_update = version, update
@@ -1603,6 +1621,7 @@ class ShelfWindow:
         self.relf_staging = None
         if stage is not None:
             self.relf_pending = (update, stage)
+            self.relf_announced_version = None
         review = self.relf_check_manual and not (self.exiting or self.busy)
         detail = message("Could not update Relf: {error}", error=error_detail(error)) if error is not None else ""
         if not self.busy:

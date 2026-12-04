@@ -4821,6 +4821,48 @@ class DesktopTest(unittest.TestCase):
             self.ui.on_destroy(close_event)
             self.assertTrue(stopped.is_set())
 
+    def test_relf_push_replaces_an_old_download_after_stale_and_rate_limited_checks(self):
+        executable = self.dest.parent / "Relf.exe"
+        previous = RelfUpdate("1.0.0", "", 8, "a" * 64)
+        latest = RelfUpdate("1.1.0", "", 8, "b" * 64)
+        stages = [executable.parent / release.version for release in (previous, latest)]
+        for stage in stages:
+            stage.mkdir()
+            (stage / "Relf.exe").write_bytes(b"download")
+
+        with (patch("shelf_window.relf_executable", return_value=executable),
+              patch("shelf_window.relf_update_feed", return_value=("relf-test", object())),
+              patch("shelf_window.listen_for_relf_releases"),
+              patch("shelf_window.monotonic", return_value=0) as clock,
+              patch("shelf_window.check_for_update", side_effect=[
+                  (previous.version, previous), (previous.version, previous),
+                  RelfUpdateRateLimited(), (latest.version, latest), (latest.version, latest),
+              ]) as check,
+              patch("shelf_window.stage_update", side_effect=stages) as download):
+            self.root.deiconify()
+            self.ui.start_relf_update_checks()
+            notice = self.ui.relf_update_button
+            self.wait_for(notice.winfo_ismapped)
+            self.ui.relf_announcements.put(latest.version)
+            self.wait_for(lambda: check.call_count == 2 and not self.ui.relf_checking)
+            self.assertFalse(stages[0].exists())
+            self.assertFalse(notice.winfo_ismapped())
+            self.assertIsNone(self.ui.relf_pending)
+
+            clock.return_value = 60
+            self.wait_for(lambda: check.call_count == 3 and not self.ui.relf_checking)
+            self.assertFalse(notice.winfo_ismapped())
+            download.assert_called_once()
+
+            clock.return_value = 120
+            self.wait_for(notice.winfo_ismapped)
+            self.assertEqual(self.ui.relf_pending, (latest, stages[1]))
+            self.assertEqual(download.call_count, 2)
+
+            clock.return_value += 24 * 60 * 60
+            self.wait_for(lambda: check.call_count == 5 and not self.ui.relf_checking)
+            self.assertEqual(download.call_count, 2)
+
     def test_relf_checks_again_after_one_day_and_defers_while_busy(self):
         executable = self.dest.parent / "Relf.exe"
         with (patch("shelf_window.relf_executable", return_value=executable),
