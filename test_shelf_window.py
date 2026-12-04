@@ -1762,6 +1762,10 @@ class DesktopTest(unittest.TestCase):
         self.root.update()
         self.assertFalse(menu.winfo_viewable())
         self.assertTrue(trigger.instate(["!selected"]))
+        # Give the four-row menu enough space to attach above the trigger.
+        self.root.geometry(f"+40+{menu.winfo_reqheight()}")
+        self.root.update()
+        x, y = trigger.winfo_rootx(), trigger.winfo_rooty()
         trigger.focus_force()
         with patch("shelf_menu.work_area", return_value=(0, 0, x + 1000, y + trigger.winfo_height())):
             trigger.event_generate("<Down>")
