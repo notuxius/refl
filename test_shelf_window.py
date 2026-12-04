@@ -1043,6 +1043,24 @@ class DesktopTest(unittest.TestCase):
             pointer.return_value = off_path
             self.wait_for(lambda: not tip_visible())
 
+    def test_options_fields_have_equal_side_margins_with_or_without_scrolling(self):
+        self.root.deiconify()
+        for height, scrolls in ((1200, False), (600, True)):
+            with self.subTest(height=height), patch("shelf_theme.work_area", return_value=(0, 0, 1280, height)):
+                self.ui.open_options()
+                options = self.ui.options
+                try:
+                    self.root.update()
+                    self.assertEqual(options.viewport.yview()[1] < 1, scrolls)
+                    left_margin = options.language_button.winfo_rootx() - options.winfo_rootx()
+                    right_controls = (options.language_button, options.browse_button, options.app_folder_browse,
+                                      options.save_previous_versions_button, options.mode_buttons["Dark"].master,
+                                      next(reversed(options.palette_buttons.values())), options.close_button)
+                    for control in right_controls:
+                        self.assertEqual(right_edge(options) - right_edge(control), left_margin)
+                finally:
+                    options.destroy()
+
     def test_options_keeps_controls_reachable_on_short_desktops(self):
         self.root.deiconify()
         with patch("shelf_theme.work_area", return_value=(0, 0, 1280, 600)):
@@ -2916,6 +2934,7 @@ class DesktopTest(unittest.TestCase):
         editor = self.ui.editor
         entries = {str(w.cget("textvariable")): w for w in descendants(editor) if isinstance(w, ttk.Entry)}
         general = editor.tabs.select()
+        info = next(tab for tab in editor.tabs.tabs() if editor.tabs.tab(tab, "text") == "Item info")
         filename = entries[str(editor.fields["filename"])]
         multiline = editor.text_area
         multiline.insert("1.0", "Example")
@@ -2946,8 +2965,11 @@ class DesktopTest(unittest.TestCase):
                     self.assertEqual(self.ui.style.layout(style)[0][0], expected_field)
                     if key != "category":
                         self.assertEqual(lookup(style, "bordercolor", state), palette.line)
+                        self.assertEqual(lookup(style, "lightcolor", state), palette.surface)
+                        self.assertEqual(lookup(style, "darkcolor", state), palette.surface)
             editor.tabs.select(filename.master)
             self.root.update()
+            self.assertEqual(right_edge(multiline), right_edge(filename))
             multiline.focus_force()
             multiline.tag_add("sel", "1.0", "1.3")
             self.root.update()
@@ -2957,6 +2979,14 @@ class DesktopTest(unittest.TestCase):
             self.assertEqual(int(multiline.cget("highlightthickness")), 1)
             self.assertEqual(multiline.cget("highlightbackground"), palette.line)
             self.assertEqual(multiline.cget("highlightcolor"), palette.line)
+            editor.tabs.select(info)
+            self.root.update()
+            editor.detail.focus_force()
+            editor.detail.tag_add("sel", "1.0", "1.3")
+            self.root.update()
+            self.assertIs(self.root.focus_get(), editor.detail)
+            self.assertTrue(editor.detail.tag_ranges("sel"))
+            self.assertEqual(int(editor.detail.cget("highlightthickness")), 0)
 
     def test_move_and_rename_categories_from_context_menus(self):
         ui = self.ui

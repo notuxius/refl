@@ -38,10 +38,13 @@ class OptionsWindow(tk.Toplevel):
         self.mode_images = {}
         self.palette_buttons = {}
         self.swatches = {}
+        side_padding = 20
         panel = ttk.Frame(self)
         self.viewport = tk.Canvas(panel, highlightthickness=0, borderwidth=0, takefocus=False)
-        grid_scrollable(self.viewport)
-        self.body = body = ttk.Frame(self.viewport, padding=(20, 16, 20, 0))
+        scrollbar = grid_scrollable(self.viewport, reserve_space=False)
+        scrollbar.grid_configure(sticky="ns")
+        panel.columnconfigure(1, minsize=side_padding)
+        self.body = body = ttk.Frame(self.viewport, padding=(side_padding, 16, 0, 0))
         scroll_window = self.viewport.create_window(0, 0, window=body, anchor="nw")
         self.viewport.bind("<Configure>", lambda event: self.viewport.itemconfigure(scroll_window, width=event.width))
         body.bind("<Configure>", lambda _: self.viewport.configure(scrollregion=self.viewport.bbox(scroll_window)))
@@ -138,7 +141,7 @@ class OptionsWindow(tk.Toplevel):
             button.grid(row=row, column=column, sticky="ew", padx=(0, 6) if column == 0 else 0, pady=3)
             self.palette_buttons[name] = button
 
-        footer = ttk.Frame(self, padding=(20, 14, 20, 16))
+        footer = ttk.Frame(self, padding=(side_padding, 14, side_padding, 16))
         self.close_button = ttk.Button(footer, compound="left", command=self.destroy)
         self.close_button.pack(anchor="e")
         footer.pack(side="bottom", fill="x")

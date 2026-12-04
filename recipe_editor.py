@@ -47,11 +47,11 @@ ACTION_ICONS = {"fetch": "download", "verify": "verify"}
 TAB_PADDING = (WINDOW_SIDE_PADDING // 2 - 1, 16)
 
 
-def text_field(parent, *, row, column=0, pady=0, style="TFrame", **options):
+def text_field(parent, *, row, column=0, pady=0, style="TFrame", reserve_space=True, **options):
     frame = ttk.Frame(parent, style=style)
     frame.grid(row=row, column=column, sticky="nsew", pady=pady)
     text = tk.Text(frame, **options)
-    grid_scrollable(text, horizontal=options.get("wrap") == "none")
+    grid_scrollable(text, horizontal=options.get("wrap") == "none", reserve_space=reserve_space)
     return text
 
 
@@ -260,7 +260,7 @@ class RecipeEditor(tk.Toplevel):
             self.field(options, 0, "filename")
             ttk.Label(options, text=tr("Archive members")).grid(row=1, column=0, sticky="nw", pady=7)
             self.text_area = text_field(options, row=1, column=1, pady=5, width=40, height=3,
-                                        undo=True, wrap="none")
+                                        undo=True, wrap="none", reserve_space=False)
             self.text_area.insert("1.0", "\n".join(self.data.get("extract", [])))
             ttk.Label(options, text=tr("One filename per line, in publication order."), style="Muted.TLabel"
                       ).grid(row=2, column=1, sticky="w")
@@ -321,7 +321,7 @@ class RecipeEditor(tk.Toplevel):
         self.detail_title.grid(row=0, column=0, sticky="ew", padx=12, pady=(0, 6))
         self.detail = text_field(panel, row=1, style="Surface.TFrame", width=42, height=6,
                                  state="disabled", takefocus=True, wrap="word", font=("Segoe UI", 10), padx=12,
-                                 spacing1=2, relief="flat", borderwidth=0, highlightthickness=1)
+                                 spacing1=2, relief="flat", borderwidth=0, highlightthickness=0)
         self.download_progress = DownloadProgress(panel)
         self.download_progress.grid(row=2, column=0, sticky="ew", padx=12, pady=(8, 0))
         self.download_progress.grid_remove()
@@ -578,9 +578,7 @@ class RecipeEditor(tk.Toplevel):
         if self.detail is not None:
             self.detail.tag_configure("error", foreground=palette.error)
             self.detail.configure(bg=palette.surface, fg=palette.text, insertbackground=palette.text,
-                                  selectbackground=palette.selection, selectforeground=palette.text,
-                                  highlightbackground=palette.surface,
-                                  highlightcolor=palette.tab_indicator or palette.accent)
+                                  selectbackground=palette.selection, selectforeground=palette.text)
         if self.winfo_ismapped():
             self.apply_titlebar()
 

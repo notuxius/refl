@@ -431,9 +431,11 @@ def style_widgets(s, p):
     s.configure("Muted.TLabel", foreground=p.muted)
     s.configure("EditorError.TLabel", foreground=p.error)
     s.configure("TEntry", fieldbackground=p.surface, foreground=p.text, insertcolor=p.text,
-                selectbackground=p.selection, selectforeground=p.text, lightcolor=p.line, padding=5)
-    s.map("TEntry", bordercolor=[], lightcolor=[],
-          fieldbackground=[("disabled", p.subtle)])
+                selectbackground=p.selection, selectforeground=p.text, padding=5)
+    # Keep the inner bevel the same color as the field fill, even when disabled.
+    disabled_entry_fill = [("disabled", p.subtle)]
+    s.map("TEntry", bordercolor=[], lightcolor=disabled_entry_fill, darkcolor=disabled_entry_fill,
+          fieldbackground=disabled_entry_fill)
     s.configure("TCombobox", fieldbackground=p.surface, foreground=p.text, insertcolor=p.text,
                 selectbackground=p.selection, selectforeground=p.text, padding=(8, 6),
                 postoffset=(0, 1, 0, -2))  # Overlap the field outline by 1 px in either direction.
