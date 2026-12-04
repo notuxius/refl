@@ -398,7 +398,7 @@ class Output:
 
 def matches(state, recipe, release):
     return (state is not None and state["version"] == release.version
-            and state.get("modified", "") == release.modified
+            and (state.get("modified", "") == release.modified or (release.checksum and not release.modified))
             and recipe.matches_fingerprint(state.get("recipe"))
             and (not release.release_type or saved_release_type(state) == release.release_type)
             and state.get("archive", recipe.archive) == release.archive

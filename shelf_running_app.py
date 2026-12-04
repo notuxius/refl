@@ -159,8 +159,9 @@ def close_running_app(path, *, timeout=15, force=False):
             return True
         if force:
             api.force_close(matches)
-        else:
-            api.request_close(matches)
+        elif not api.request_close(matches):
+            # With no eligible window or no accepted message, there's nothing to wait for.
+            timeout = 0
         deadline = monotonic() + timeout
         for handle in matches.values():
             remaining = max(0, int((deadline - monotonic()) * 1000))

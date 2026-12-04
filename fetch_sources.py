@@ -543,6 +543,9 @@ class Recipe:
         if snapshot is not None:
             return snapshot
         if self.download and not self.page:
+            # A named pin already identifies the exact bytes by SHA-256.
+            if self.direct_version[:1].isdigit():
+                return Release(self.direct_version, self.download, self.archive, self.checksum)
             with open_url(self.download, method="HEAD") as response:
                 modified = response.headers.get("Last-Modified")
                 if not modified:
@@ -557,7 +560,7 @@ class Recipe:
                 if not match or not match[1]:
                     raise ValueError("No version in the resolved installer URL")
                 version = match[1]
-            elif self.direct_version in ("file_version", "qt_installer"):
+            else:
                 if not length:
                     raise ValueError("Missing installer size for version lookup")
                 size = int(length)
@@ -593,8 +596,6 @@ class Recipe:
                         return bytes(installer[offset:offset + count])
 
                 version = installer_version(self.direct_version, size, read)
-            else:
-                version = self.direct_version
             return Release(version, url, self.archive, self.checksum, modified=modified)
         if not self.github:
             page = read_page(self.page)

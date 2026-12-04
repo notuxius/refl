@@ -3,7 +3,7 @@
 import json
 import os
 from queue import Empty, Queue
-from threading import Thread
+from threading import Event, Thread
 import tkinter as tk
 from tkinter import filedialog, ttk
 
@@ -23,7 +23,7 @@ from shelf_theme import combobox, initial_geometry, style_titlebar
 
 
 class ChecklistWindow(tk.Toplevel):
-    def __init__(self, parent, catalog, path, palette, on_saved, history, on_result):
+    def __init__(self, parent, catalog, path, palette, on_saved, history, on_result, on_exit):
         self.original = path.read_bytes()
         self.data = json.loads(self.original.decode("utf-8-sig"))
         self.item = catalog_item(self.data)
@@ -32,10 +32,11 @@ class ChecklistWindow(tk.Toplevel):
         super().__init__(parent)
         stage_window(self)
         self.path, self.catalog, self.on_saved = path, catalog, on_saved
-        self.history, self.on_result = history, on_result
+        self.history, self.on_result, self.on_exit = history, on_result, on_exit
         self.title(f"{tr('Edit item')} — {self.item.name or self.item.id}")
         self.transient(parent)
         self.running = self.busy = False
+        self.stop = Event()
         self.selected = [step.selected for step in self.item.steps]
         self.outputs = {}
         self.events = Queue()
@@ -289,6 +290,8 @@ class ChecklistWindow(tk.Toplevel):
     def run_steps(self, chosen, folder):
         try:
             for i in chosen:
+                if self.stop.is_set():
+                    break
                 self.events.put((i, "Running", ""))
                 step = self.item.steps[i]
                 status, output, history_error = run_checklist_step(
@@ -321,5 +324,7 @@ class ChecklistWindow(tk.Toplevel):
             self.show_detail()
 
     def close(self):
-        if not self.running:
+        if self.running:
+            self.on_exit(self)
+        else:
             self.destroy()

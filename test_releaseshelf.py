@@ -28,7 +28,7 @@ from fetch_sources import Recipe, copy_with_progress, open_url, windows_product_
 from fetch_store import DOWNGRADE_SKIPPED, Result, digest, version_is_newer, write_state
 from releaseshelf import batch_map, default_destination, execute, prepare_fetch
 from shelf_cancel import cancel_scope, publisher_items
-from shelf_running_app import WM_CLOSE, WindowsProcesses
+from shelf_running_app import WM_CLOSE, WindowsProcesses, close_running_app
 from shelf_theme import preference_path
 
 
@@ -152,6 +152,17 @@ class RelfTest(unittest.TestCase):
             self.assertTrue(api.request_close({10: None}))
             post.assert_called_once_with(1, WM_CLOSE, 0, 0)
 
+    def test_close_without_a_window_does_not_wait_for_a_reply(self):
+        path = Path("Tray app.exe")
+        with patch("shelf_running_app.windows_processes") as processes:
+            api = processes.return_value
+            api.matching.return_value = nullcontext({10: 20})
+            api.request_close.return_value = False
+            api.wait.return_value = 258  # WAIT_TIMEOUT
+            self.assertFalse(close_running_app(path))
+            api.wait.assert_called_once_with(20, 0)
+            api.force_close.assert_not_called()
+
     def test_renamed_storage_preserves_existing_folders(self):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)
@@ -265,6 +276,29 @@ class RelfTest(unittest.TestCase):
             release = job.resolve()
         self.assertEqual(request.call_args.args[0].get_method(), "HEAD")
         self.assertEqual((release.version, release.download), ("2026-11-10 16:20:57 UTC", url))
+
+    def test_pinned_direct_download_checks_offline_and_verifies_download(self):
+        url = "https://publisher.example/setup.exe"
+        payload = b"setup"
+        job = Recipe.from_data({"id": self.recipe["id"], "direct_download": url, "direct_version": "1.2",
+                                "sha256": hashlib.sha256(payload).hexdigest()})
+        with patch("fetch_sources.open_url", return_value=addinfourl(io.BytesIO(payload), Message(), url, 200)) as request:
+            self.assertEqual(execute("check", job, self.dest, {}).available, "1.2")
+            request.assert_not_called()
+            self.assertEqual(execute("fetch", job, self.dest, {}).status, "Updated")
+            request.assert_called_once_with(url)
+
+        state = json.loads(self.manifest.read_text(encoding="utf-8"))
+        state["modified"] = "Tue, 10 Nov 2026 16:20:57 GMT"
+        write_state(self.manifest, state)
+        with patch("fetch_sources.open_url") as request:
+            self.assertEqual(execute("check", job, self.dest, {}).status, "Latest")
+            request.assert_not_called()
+
+        with patch("fetch_sources.open_url", return_value=addinfourl(io.BytesIO(b"wrong"), Message(), url, 200)):
+            wrong = execute("fetch", job, self.dest.with_name("wrong"), {})
+        self.assertEqual(wrong.status, "Error")
+        self.assertIn("SHA-256", wrong.detail)
 
     def test_direct_url_version_detects_repack_and_rejects_changed_transfer(self):
         url = "https://publisher.example/installer-1.2.exe"

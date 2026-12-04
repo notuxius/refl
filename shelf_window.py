@@ -2,7 +2,7 @@
 
 import argparse
 from collections import Counter
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 import ctypes
 from dataclasses import asdict
@@ -84,6 +84,7 @@ SIDEBAR_FOOTER_GAP = 3
 INSTALLABLE_SUFFIXES = PORTABLE_ARCHIVES | {".exe", ".msi", ".msix", ".msixbundle", ".appx", ".appxbundle", ".cmd"}
 ASSETS = Path(__file__).resolve().parent / "assets"
 CHECK_RELF_UPDATES = "Check for Relf updates"
+CLOSE_RUNNING_APPS = "Close running apps"
 RELF_UPDATE_CHECK_MS = 24 * 60 * 60 * 1000
 RELF_UPDATE_BUSY_RETRY_MS = 60 * 1000
 
@@ -92,15 +93,28 @@ DELETE_ICONS = {DELETE: "close", FOLDER: "folder_x"}
 
 
 def confirm_force_close(parent, palette, name):
+    detail = tr("{name} is still running. Force it to close? Unsaved changes may be lost.", name=name)
+    return confirmation_dialog(parent, palette, detail)
+
+
+def confirmation_dialog(parent, palette, detail, *, title="Close", names=()):
     dialog = tk.Toplevel(parent, background=palette.canvas)
     stage_window(dialog)
     dialog.transient(parent)
-    dialog.title(tr("Close"))
+    dialog.title(tr(title))
     dialog.resizable(False, False)
     body = ttk.Frame(dialog, padding=16)
     body.pack(fill="both", expand=True)
-    detail = tr("{name} is still running. Force it to close? Unsaved changes may be lost.", name=name)
     ttk.Label(body, text=detail, wraplength=420, justify="left").pack(anchor="w")
+    if names:
+        panel = ttk.Frame(body, style="Surface.TFrame", padding=1)
+        panel.pack(fill="x", pady=(8, 0))
+        listing = tk.Text(panel, width=50, height=min(8, len(names)), wrap="word", takefocus=True,
+                          padx=8, pady=6, relief="flat", borderwidth=0, font=("Segoe UI", 10),
+                          background=palette.surface, foreground=palette.text)
+        listing.insert("1.0", "\n".join(names))
+        listing.configure(state="disabled")
+        grid_scrollable(listing)
     actions = ttk.Frame(body)
     actions.pack(anchor="e", pady=(12, 0))
     confirmed = False
@@ -337,7 +351,7 @@ def run_batch(events, action, items, dest, targets_path, *, retry_delays=(), app
         if result.app_update and result.status in ("Updated", "Cached"):
             try:
                 with install_lock:
-                    if not install_downloaded_update(job, dest, result.app_update, choose_launcher):
+                    if cancel_event.is_set() or not install_downloaded_update(job, dest, result.app_update, choose_launcher):
                         result = Result("Cached", result.local, result.available, message("Canceled"))
             except ERRORS as exc:
                 result = Result("Error", result.local, result.available, error_detail(exc))
@@ -395,6 +409,7 @@ class ShelfWindow:
         self.jobs, self.results = {}, {}
         self.checked_items = set()
         self.busy = False
+        self.confirming_exit = self.exiting = False
         self.requested_action = self.bulk_action = None
         self.install_key = None
         self.installing = set()
@@ -1023,6 +1038,7 @@ class ShelfWindow:
         self.more_menu = DropdownMenu(self.more_button)
         self.more_menu.add_action("Reload", self.reload, icon="reload")
         self.more_menu.add_action(ALL_ACTIONS["verify"], lambda: self.bulk_command("verify"), icon="verify")
+        self.more_menu.add_action(CLOSE_RUNNING_APPS, self.close_apps, icon="close")
         self.more_menu.add_action(CHECK_RELF_UPDATES, self.check_relf_updates, icon="download")
         self.bulk_buttons = {**self.all_buttons, "verify": self.more_menu.buttons[ALL_ACTIONS["verify"]]}
         self.more_button.pack(side="left")
@@ -1390,8 +1406,8 @@ class ShelfWindow:
             else:
                 self.relf_update_timer = self.root.after(50, poll)
 
-        # Let the download worker clean up its staging files when Relf closes.
-        Thread(target=work, daemon=on_progress is None).start()
+        # Keep staged downloads available for cleanup after the window closes.
+        Thread(target=work, daemon=on_progress is None and not self.busy).start()
         self.relf_update_timer = self.root.after(50, poll)
         return result
 
@@ -1430,7 +1446,7 @@ class ShelfWindow:
         self.relf_check_timer = self.root.after(delay, self.check_relf_updates_periodically)
 
     def check_relf_updates(self, *, manual=True):
-        if self.busy or self.relf_dialog is not None:
+        if self.exiting or self.busy or self.relf_dialog is not None:
             return
         executable = relf_executable()
         if executable is None:
@@ -1461,7 +1477,7 @@ class ShelfWindow:
                 100, lambda: self.finish_relf_check_with_dialog(detail=detail, ready=ready))
             return
         self.relf_update_timer = None
-        if not self.busy:
+        if not self.exiting and not self.busy:
             self.show_relf_check_result(detail=detail, ready=ready)
         self.finish_relf_checking()
 
@@ -1483,6 +1499,9 @@ class ShelfWindow:
         self.relf_update_button.grid_remove()
 
     def finish_relf_check(self, executable, latest, error):
+        if self.exiting:
+            self.finish_relf_checking()
+            return
         if error is not None:
             warning = message("Could not check for Relf updates: {error}", error=error_detail(error))
             self.relf_check_warning = warning
@@ -1559,7 +1578,7 @@ class ShelfWindow:
         self.relf_staging = None
         if stage is not None:
             self.relf_pending = (update, stage)
-        review = self.relf_check_manual and not self.busy
+        review = self.relf_check_manual and not (self.exiting or self.busy)
         detail = message("Could not update Relf: {error}", error=error_detail(error)) if error is not None else ""
         if not self.busy:
             self.download_progress.update_progress(None, None)
@@ -1590,11 +1609,15 @@ class ShelfWindow:
         self.run_relf_update_task(lambda: install_update(executable, update, stage), self.finish_relf_install)
 
     def finish_relf_install(self, helper, error):
+        if self.confirming_exit:
+            self.relf_update_timer = self.root.after(50, self.finish_relf_install, helper, error)
+            return
+        self.relf_update_timer = None
         self.busy = False
         if error is None:
             self.relf_pending = None  # The Windows helper now owns the staged update.
             self.relf_update_helper = helper
-            self.close()
+            self.exit_window()
         else:
             self.set_status("Could not update Relf: {error}", error=error_detail(error))
             if not (self.relf_pending[1] / EXE_NAME).is_file():
@@ -2120,8 +2143,10 @@ class ShelfWindow:
                     path = None
             if path is None:
                 path = self.installer_path(job)
-            if path and path.suffix.lower() == ".exe" and app_is_running(path):
-                return path
+            if path and path.suffix.lower() == ".exe":
+                path = path.resolve()
+                if app_is_running(path):
+                    return path
         except ERRORS:
             pass  # A process lookup failure leaves the regular Install action available.
         return None
@@ -2141,54 +2166,146 @@ class ShelfWindow:
 
     def close_item(self):
         key, path = self.app_menu_key, self.app_menu_close_path
-        if self.busy or key not in self.jobs or path is None:
-            return
-        job = self.jobs[key]
-        finished = Queue()
-        name = self.name(key)
+        if key in self.jobs and path is not None:
+            self.close_apps({path: [key]})
 
-        def close_app(force):
-            deferred = None
+    def close_apps(self, apps=None):
+        batch = apps is None
+        if self.exiting or self.busy or (batch and self.installing):
+            return
+        events = Queue()
+
+        def ask(event, value):
+            decision = Future()
+            events.put((event, value, decision))
+            return decision.result()
+
+        def close_app(item, force=False):
+            path, keys = item
+            deferred = {}
+            if self.exiting:
+                return False, None, deferred
             try:
-                if not force and isinstance(job, Recipe):
-                    deferred = defer_app_install(job.cache_root(self.dest))
+                if not force:
+                    for key in keys:
+                        job = self.jobs[key]
+                        if isinstance(job, Recipe) and (result := defer_app_install(job.cache_root(self.dest))):
+                            deferred[key] = result
                 closed = close_running_app(path, force=force)
             except ERRORS as exc:
-                finished.put((False, error_detail(exc), deferred))
-            else:
-                finished.put((closed, None, deferred))
+                return False, error_detail(exc), deferred
+            return closed, None, deferred
 
-        def finish_close(force):
+        def work():
             try:
-                closed, error, deferred = finished.get_nowait()
-            except Empty:
-                self.root.after(100, finish_close, force)
+                targets = apps
+                if batch:
+                    targets = {}
+                    for key, job in self.jobs.items():
+                        if isinstance(job, (Recipe, LocalItem)) and (path := self.running_app_path(job)):
+                            targets.setdefault(path, []).append(key)
+                    if not targets:
+                        events.put(("status", message("No apps in the app list are running.")))
+                        return
+                    if not ask("confirm", targets):
+                        events.put(("status", message("Canceled")))
+                        return
+                items = tuple(targets.items())
+                outcomes = []
+                with ThreadPoolExecutor(max_workers=min(len(items), MAX_PARALLEL_ITEMS)) as pool:
+                    normal = list(pool.map(close_app, items))
+                for item, (closed, error, deferred) in zip(items, normal):
+                    path, keys = item
+                    if batch and not closed and error is None:
+                        with suppress(*ERRORS):
+                            closed = not app_is_running(path)
+                    if not closed and error is None and ask("force", keys):
+                        closed, error, _ = close_app(item, force=True)
+                    outcomes.append((path, keys, closed, error, deferred))
+                events.put(("finished", outcomes))
+            except ERRORS as exc:
+                events.put(("status", error_detail(exc)))
+
+        def poll():
+            if self.confirming_exit:
+                self.root.after(50, poll)
                 return
-            if deferred is not None:
-                self.results[key] = deferred
-                self.paint(key)
-                self.refresh_view(select_first=False)
-            if not closed and error is None and not force and confirm_force_close(self.root, self.palette, name):
-                Thread(target=close_app, args=(True,)).start()
-                self.root.after(100, finish_close, True)
+            try:
+                event, value, *args = events.get_nowait()
+            except Empty:
+                self.root.after(50, poll)
+                return
+            if event in ("confirm", "force"):
+                (decision,) = args
+                confirmed = False
+                try:
+                    if self.exiting:
+                        return
+                    if event == "confirm":
+                        names = sorted((app_name(keys) for keys in value.values()), key=str.casefold)
+                        confirmed = confirmation_dialog(self.root, self.palette, tr("Close these running apps?"),
+                                                        title=CLOSE_RUNNING_APPS, names=names)
+                        if confirmed:
+                            self.set_status("Closing running apps…")
+                    else:
+                        confirmed = confirm_force_close(self.root, self.palette, app_name(value))
+                finally:
+                    decision.set_result(confirmed)
+                    self.root.after(50, poll)
                 return
             self.busy = False
-            if self.app_menu_key == key:
-                self.app_menu_close_path = None if closed else path
-            if closed:
-                self.set_status("Closed {name}.", name=name)
+            if event == "status":
+                self.set_status("{status}", status=value)
             else:
-                self.set_status("{error}", error=error or message("{name} is still running.", name=name))
+                finished(value)
             self.controls()
+
+        def app_name(keys):
+            return " / ".join(dict.fromkeys(self.name(key) for key in keys))
+
+        def finished(outcomes):
+            remaining = []
+            refresh = False
+            for path, keys, closed, error, deferred in outcomes:
+                for key, result in deferred.items():
+                    self.results[key] = result
+                    self.paint(key)
+                    refresh = True
+                if self.app_menu_key in keys:
+                    self.app_menu_close_path = None if closed else path
+                if not closed:
+                    remaining.append(app_name(keys))
+            if refresh:
+                self.refresh_view(select_first=False)
+            if batch:
+                total = len(outcomes)
+                summary = message("Closed {closed} of {total} apps.", closed=total - len(remaining), total=total)
+                if remaining:
+                    detail = message("Still running ({names}).", names=", ".join(remaining))
+                    self.set_status("{summary}  ·  {detail}", summary=summary, detail=detail)
+                else:
+                    self.set_status("{summary}", summary=summary)
+            else:
+                _, keys, closed, error, _ = outcomes[0]
+                name = app_name(keys)
+                if closed:
+                    self.set_status("Closed {name}.", name=name)
+                else:
+                    self.set_status("{error}", error=error or message("{name} is still running.", name=name))
 
         self.busy = True
         self.download_progress.update_progress(None, None)
         self.controls()
-        self.set_status("Closing {name}.", name=name)
-        Thread(target=close_app, args=(False,)).start()
-        self.root.after(100, finish_close, False)
+        if batch:
+            self.set_status("{action}…", action=message("Checking"))
+        else:
+            self.set_status("Closing {name}.", name=app_name(next(iter(apps.values()))))
+        Thread(target=work).start()
+        self.root.after(50, poll)
 
     def open_installer(self, key, *, fetch_missing=False):
+        if self.exiting:
+            return
         job = self.jobs[key]
         result = self.results[key]
         try:
@@ -2287,6 +2404,9 @@ class ShelfWindow:
                 events.put((None, installed, None))
 
         def poll():
+            if self.confirming_exit:
+                self.root.after(50, poll)
+                return
             try:
                 choices, installed, error = events.get_nowait()
             except Empty:
@@ -2295,7 +2415,8 @@ class ShelfWindow:
             if choices:
                 selected = None
                 try:
-                    selected = self.choose_portable_launcher(choices)
+                    if not self.exiting:
+                        selected = self.choose_portable_launcher(choices)
                 finally:
                     response.put(selected)
                     self.root.after(50, poll)
@@ -2394,7 +2515,7 @@ class ShelfWindow:
                     on_action = lambda action: self.start(action, key=key)
             if isinstance(self.jobs.get(str(path)), Checklist):
                 self.editor = ChecklistWindow(self.root, self.catalog, path, self.palette, self.recipe_saved,
-                                              self.checklist_history, self.checklist_result_changed)
+                                              self.checklist_history, self.checklist_result_changed, self.close)
             else:
                 self.editor = RecipeEditor(self.root, self.catalog, path, self.palette, self.recipe_saved,
                                            on_action=on_action, categories=self.category_choices(),
@@ -2478,7 +2599,7 @@ class ShelfWindow:
         self.schedule_pending_updates()
 
     def schedule_pending_updates(self):
-        if self.publication_timer is None and any(
+        if not self.exiting and self.publication_timer is None and any(
                 (result.locked_path or result.app_update) and result.status == "Pending" and not result.manual_install
                 and not updates_disabled(self.jobs[key])
                 for key, result in self.results.items()):
@@ -2486,6 +2607,8 @@ class ShelfWindow:
 
     def check_pending_updates(self):
         self.publication_timer = None
+        if self.exiting:
+            return
         if self.busy or self.installing:
             self.schedule_pending_updates()
             return
@@ -2756,6 +2879,7 @@ class ShelfWindow:
         selected_state = "disabled" if self.busy or not self.tree.selection() else "normal"
         idle_state = "disabled" if self.busy else "normal"
         self.more_menu.buttons["Reload"].configure(state=idle_state)
+        self.more_menu.buttons[CLOSE_RUNNING_APPS].configure(state="disabled" if self.installing else idle_state)
         self.more_menu.buttons[CHECK_RELF_UPDATES].configure(state=idle_state)
         update_state = "disabled" if self.relf_checking else idle_state
         self.relf_refresh_button.configure(state="disabled" if self.relf_dialog is not None else update_state)
@@ -2810,7 +2934,7 @@ class ShelfWindow:
                     and (action == "apply_all" or k in self.checked_items)]
         else:
             keys = [k for k in keys if eligible_for_action(action, self.jobs[k])]
-        if self.busy or not keys or (isinstance(self.editor, ChecklistWindow) and self.editor.running):
+        if self.exiting or self.busy or not keys or (isinstance(self.editor, ChecklistWindow) and self.editor.running):
             return
         self.busy = True
         self.download_progress.update_progress(None, None)
@@ -2844,6 +2968,9 @@ class ShelfWindow:
         self.root.after(50, self.poll, action, label)
 
     def poll(self, action, label):
+        if self.confirming_exit:
+            self.root.after(50, self.poll, action, label)
+            return
         view_changed = False
         status_changed = False
         while True:
@@ -2931,7 +3058,8 @@ class ShelfWindow:
                 choices, response = data
                 selected = None
                 try:
-                    selected = self.choose_portable_launcher(choices)
+                    if not self.exiting:
+                        selected = self.choose_portable_launcher(choices)
                 finally:
                     response.put(selected)
             elif event == "failed":
@@ -2974,18 +3102,49 @@ class ShelfWindow:
                     self.set_status(summary.template, **summary.params)
                 return
 
-    def close(self):
-        if self.busy or self.installing or (isinstance(self.editor, ChecklistWindow) and self.editor.running):
-            self.set_status("An operation is running. Close the window after it finishes.")
+    def operation_in_progress(self):
+        return self.busy or self.installing or (isinstance(self.editor, ChecklistWindow) and self.editor.running)
+
+    def close(self, parent=None):
+        if self.exiting or self.confirming_exit:
+            return
+        if not (self.operation_in_progress() or self.relf_staging is not None or self.relf_check_manual):
+            self.exit_window()
+            return
+        detail = "Close Relf? Queued work will be canceled. Work already in progress may finish in the background."
+        self.confirming_exit = True
+        try:
+            confirmed = confirmation_dialog(parent or self.root, self.palette, tr(detail), title="Close Relf")
+        finally:
+            self.confirming_exit = False
+        if confirmed:
+            self.exit_window()
+
+    def exit_window(self):
+        if self.exiting:
+            return
+        self.exiting = True
+        self.track_window()
+        if self.normal_window_bounds:
+            mode = "zoomed" if self.window_maximized else "normal"
+            bounds = " ".join(map(str, self.normal_window_bounds))
+            try:
+                write_preference(self.window_file, f"{mode} {bounds}\n")
+            except OSError as exc:
+                self.set_status("Could not save preference: {error}", error=exc)
+        self.root.withdraw()
+        for token in self.cancel_events.values():
+            token.set()
+        self.relf_update_cancel.set()
+        if isinstance(self.editor, ChecklistWindow):
+            self.editor.stop.set()
+        self.finish_exit()
+
+    def finish_exit(self):
+        # Keep servicing worker results and cancel their UI prompts until file changes have settled.
+        if self.operation_in_progress():
+            self.root.after(50, self.finish_exit)
         else:
-            self.track_window()
-            if self.normal_window_bounds:
-                mode = "zoomed" if self.window_maximized else "normal"
-                bounds = " ".join(map(str, self.normal_window_bounds))
-                try:
-                    write_preference(self.window_file, f"{mode} {bounds}\n")
-                except OSError as exc:
-                    self.set_status("Could not save preference: {error}", error=exc)
             self.root.destroy()
 
 

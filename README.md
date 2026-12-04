@@ -52,6 +52,10 @@ For a portable ZIP, 7z, or RAR package or a local app folder, **Install** copies
 
 The app menu shows **Close** when Relf detects the app is running and can close it. The status row shows progress while Relf waits for the app to exit. If it stays open, Relf asks whether to force it to close. Choose **Install** separately when you are ready to apply a downloaded update. If the app uses a separate executable from its installer, set **Running app EXE (optional)** under **Edit item → General**.
 
+Choose **More → Close running apps** to review and confirm all running apps that Relf detects in your app list. Relf requests a normal close first and asks separately before force-closing each app that stays open.
+
+If you close the Relf window during an operation, Relf asks you to confirm. It cancels queued work and lets active changes finish in the background. When you reopen Relf, your app list and completed work are still available. Use **Get updates** again for a download that was canceled before it finished.
+
 Right-click an item to choose how much to delete. Each command asks for confirmation.
 
 - **Delete item** removes only the saved entry.
@@ -176,7 +180,7 @@ Relf skips older publisher releases when it has a newer comparable version in it
 
 Choose **Local file or folder** to add an existing path. Relf reports missing paths on reload and skips these items during batch checks and downloads. **Open app folder** opens the local folder or the file's containing folder. A `local_path` can use environment variables or a path relative to the recipe.
 
-For a stable installer URL with a reliable HTTP `Last-Modified` header, choose **Direct download**. The optional **Version source** field accepts `file_version` for the executable's Windows file version, `qt_installer` for the embedded Qt installer package version, or `url:` followed by a regular expression with one capture group for a version in the final download path. A release label can also be used with a pinned archive SHA-256. Relf checks installer metadata using HTTP range requests. If the server sends the full installer, Relf can read the version from responses up to 32 MiB. Relf detects replacements with the same version when their modification time changes. Leave the field blank to use the UTC modification time as the version. For a publisher page that lists a version and a separate build number, a second capture group named `asset` in `version_pattern` supplies `{asset}` in the download URL. The archive filename and extraction folder can also include `{asset}` when the publisher uses that identifier in the package.
+For a stable installer URL with a reliable HTTP `Last-Modified` header, choose **Direct download**. The optional **Version source** field accepts `file_version` for the executable's Windows file version, `qt_installer` for the embedded Qt installer package version, or `url:` followed by a regular expression with one capture group for a version in the final download path. A release label paired with a pinned archive SHA-256 lets Relf check the installed release without a network request. Downloads still have to match the pinned checksum. Relf checks installer metadata using HTTP range requests. If the server sends the full installer, Relf can read the version from responses up to 32 MiB. Relf detects replacements with the same version when their modification time changes. Leave the field blank to use the UTC modification time as the version. For a publisher page that lists a version and a separate build number, a second capture group named `asset` in `version_pattern` supplies `{asset}` in the download URL. The archive filename and extraction folder can also include `{asset}` when the publisher uses that identifier in the package.
 
 ## Versioning and builds
 

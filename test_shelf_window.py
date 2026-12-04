@@ -601,6 +601,67 @@ class DesktopTest(unittest.TestCase):
             download.assert_called_once()
         self.assertFalse((self.dest / "alpha" / "pending.json").exists())
 
+    def test_close_running_apps_confirms_once_then_prompts_for_each_remaining_app(self):
+        alpha, beta, tray, stopped = (self.dest.parent / f"{name}.exe"
+                                     for name in ("alpha", "beta", "tray", "stopped"))
+        for key, path in zip(self.keys, (alpha, beta)):
+            recipe = Path(key)
+            data = json.loads(recipe.read_text())
+            recipe.write_text(json.dumps({**data, "running_exe": str(path)}))
+        for path in (tray, stopped):
+            path.touch()
+            (self.ui.catalog / f"{path.stem}.json").write_text(json.dumps({
+                "id": path.stem, "local_path": str(path),
+            }))
+        self.ui.reload()
+        self.ui.search.set("alpha")
+        self.root.deiconify()
+        self.root.update()
+        running = {alpha, beta, tray}
+        responses = iter(("No", "Yes", "No", "Yes"))
+        button = self.ui.more_menu.buttons["Close running apps"]
+
+        def close_app(path, *, force):
+            if path == alpha or force:
+                running.remove(path)
+                return True
+            return False
+
+        def respond(dialog):
+            widgets = list(descendants(dialog))
+            buttons = {widget.cget("text"): widget for widget in widgets if isinstance(widget, ttk.Button)}
+            self.assertIs(dialog.grab_current(), dialog)
+            self.assertIs(dialog.focus_lastfor(), buttons["No"])
+            answer = next(responses)
+            if dialog.title() == "Close running apps":
+                names = next(widget for widget in widgets if isinstance(widget, tk.Text))
+                self.assertEqual(names.get("1.0", "end-1c"), "alpha\nbeta\ntray")
+                close.assert_not_called()
+            else:
+                app = beta if answer == "No" else tray
+                self.assertIn(f"{app.stem} is still running. Force it to close?",
+                              next(widget.cget("text") for widget in widgets if isinstance(widget, ttk.Label)))
+                self.assertCountEqual([call.args[0] for call in close.call_args_list], [alpha, beta, tray])
+            buttons[answer].invoke()
+
+        with (patch("shelf_window.app_is_running", side_effect=running.__contains__),
+              patch("shelf_window.close_running_app", side_effect=close_app) as close,
+              patch.object(self.root, "wait_window", side_effect=respond) as prompt):
+            self.click(button)
+            self.assertEqual(self.ui.status.get(), "Canceled")
+            close.assert_not_called()
+
+            self.click(button)
+            self.assertEqual(prompt.call_count, 4)
+            self.assertEqual(running, {beta})
+            self.assertEqual([call.args[0] for call in close.call_args_list if call.kwargs["force"]], [tray])
+            self.assertEqual(self.ui.status.get(), "Closed 2 of 3 apps.  ·  Still running (beta).")
+
+            running.clear()
+            self.click(button)
+            self.assertEqual(prompt.call_count, 4)
+            self.assertEqual(self.ui.status.get(), "No apps in the app list are running.")
+
     def test_close_keeps_legacy_separate_installer_ready_for_install(self):
         key = self.keys[0]
         app = self.dest.parent / "Installed app.exe"
@@ -1691,7 +1752,7 @@ class DesktopTest(unittest.TestCase):
         self.root.update()
         self.assertTrue(menu.winfo_viewable())
         self.assert_dropdown_join(trigger, menu, below=True)
-        self.assertEqual(tuple(menu.buttons), ("Reload", "Verify all items", "Check for Relf updates"))
+        self.assertEqual(tuple(menu.buttons), ("Reload", "Verify all items", "Close running apps", "Check for Relf updates"))
         row_style = self.ui.app_menu.buttons["Edit item"].cget("style")
         for button in menu.buttons.values():
             self.assertEqual(button.cget("style"), row_style)
@@ -2970,7 +3031,10 @@ class DesktopTest(unittest.TestCase):
         geometry = "870x510+81+72"
         ui.root.geometry(geometry)
         ui.root.update()
-        ui.close()
+        with patch("shelf_window.confirmation_dialog") as confirm:
+            ui.close()
+            confirm.assert_not_called()
+        self.assertFalse(ui.root.winfo_exists())
         ui = reopen()
         self.assertEqual(ui.root.geometry(), geometry)
         if sys.platform == "win32":
@@ -2983,6 +3047,114 @@ class DesktopTest(unittest.TestCase):
             ui.root.update()
             self.assertEqual(ui.root.geometry(), geometry)
         ui.close()
+
+    def test_main_window_can_exit_while_waiting_for_another_app_to_close(self):
+        window = tk.Toplevel(self.root)
+        ui = ShelfWindow(window, self.ui.catalog, self.dest, self.ui.targets, appearance_file=self.appearance)
+        key = self.keys[0]
+        app = self.dest.parent / "Tray app.exe"
+        waiting = GatedPage()
+        answers = iter(("No", "Yes"))
+
+        def close_app(path, *, force):
+            self.assertEqual(path, app)
+            self.assertFalse(force)
+            waiting()
+            return False
+
+        def respond(dialog):
+            self.assertEqual(dialog.title(), "Close Relf")
+            self.assertIs(dialog.grab_current(), dialog)
+            buttons = {widget.cget("text"): widget for widget in descendants(dialog) if isinstance(widget, ttk.Button)}
+            self.assertIs(dialog.focus_lastfor(), buttons["No"])
+            buttons[next(answers)].invoke()
+
+        with (patch("shelf_window.close_running_app", side_effect=close_app) as close_app,
+              patch("shelf_window.confirm_force_close") as force,
+              patch.object(window, "wait_window", side_effect=respond) as prompt):
+            ui.close_apps({app: [key]})
+            try:
+                self.wait_for(waiting.entered.is_set)
+                ui.close()
+                self.assertTrue(window.winfo_viewable())
+                self.assertTrue(ui.busy)
+
+                ui.close()
+                self.assertEqual(window.state(), "withdrawn")
+                self.assertTrue(ui.busy)
+                self.assertEqual(prompt.call_count, 2)
+            finally:
+                waiting.resume.set()
+            self.wait_for(lambda: not window.winfo_exists())
+            close_app.assert_called_once_with(app, force=False)
+            force.assert_not_called()
+
+    def test_exit_during_a_download_preserves_completed_work_and_allows_retry_on_reopen(self):
+        alpha, beta = self.keys
+        window = tk.Toplevel(self.root)
+        ui = ShelfWindow(window, self.ui.catalog, self.dest, self.ui.targets, appearance_file=self.appearance)
+        with (patch("fetch_sources.read_page", return_value="1"),
+              patch("fetch_sources.open_url", side_effect=download_fixture)):
+            ui.start("fetch", key=alpha)
+            self.wait_for(lambda: not ui.busy)
+        alpha_file = self.dest / "alpha" / "current" / "alpha.bin"
+        self.assertEqual(alpha_file.read_bytes(), b"fixture")
+
+        response = GatedDownload()
+        with (patch("fetch_sources.read_page", return_value="1"),
+              patch("fetch_sources.open_url", return_value=response),
+              patch("shelf_window.confirmation_dialog", return_value=True)):
+            ui.start("fetch", key=beta)
+            try:
+                self.wait_for(response.waiting.is_set)
+                ui.close()
+                self.assertEqual(window.state(), "withdrawn")
+                self.wait_for(lambda: not window.winfo_exists())
+                self.assertFalse(list(self.dest.rglob(".stage-*")))
+                self.assertFalse((self.dest / "beta" / "pending.json").exists())
+            finally:
+                response.resume.set()
+
+        window = tk.Toplevel(self.root)
+        reopened = ShelfWindow(window, self.ui.catalog, self.dest, self.ui.targets, appearance_file=self.appearance)
+        self.assertEqual(set(reopened.jobs), {alpha, beta})
+        self.assertEqual(reopened.results[alpha].local, "1")
+        self.assertEqual(alpha_file.read_bytes(), b"fixture")
+        with (patch("fetch_sources.read_page", return_value="1"),
+              patch("fetch_sources.open_url", side_effect=download_fixture)):
+            reopened.start("fetch", key=beta)
+            self.wait_for(lambda: not reopened.busy)
+        self.assertEqual((self.dest / "beta" / "current" / "beta.bin").read_bytes(), b"fixture")
+
+    def test_running_checklist_can_close_relf_and_preserves_the_completed_step(self):
+        path = self.ui.catalog / "setup.json"
+        path.write_text(json.dumps({
+            "id": "setup", "type": "checklist",
+            "steps": [{"label": label, "description": label, "powershell": "Write-Output 'ok'", "selected": True}
+                      for label in ("First", "Second")],
+        }))
+        window = tk.Toplevel(self.root)
+        ui = ShelfWindow(window, self.ui.catalog, self.dest, self.ui.targets, appearance_file=self.appearance)
+        ui.open_editor(path)
+        editor = ui.editor
+        run = GatedPage()
+        with (patch("shelf_checklist.apply_step", side_effect=run) as step,
+              patch("shelf_window.confirmation_dialog", return_value=True) as confirm):
+            editor.apply_button.invoke()
+            try:
+                self.wait_for(run.entered.is_set)
+                editor.close()
+                self.assertEqual(window.state(), "withdrawn")
+                self.assertFalse(editor.winfo_viewable())
+                self.assertIs(confirm.call_args.args[0], editor)
+                self.assertEqual(step.call_count, 1)
+            finally:
+                run.resume.set()
+            self.wait_for(lambda: not window.winfo_exists())
+            self.assertEqual(step.call_count, 1)
+        window = tk.Toplevel(self.root)
+        reopened = ShelfWindow(window, self.ui.catalog, self.dest, self.ui.targets, appearance_file=self.appearance)
+        self.assertEqual(reopened.results[str(path)].status, "Partially applied")
 
     def test_category_expansion_survives_restart(self):
         ui = self.ui
@@ -4329,7 +4501,7 @@ class DesktopTest(unittest.TestCase):
               patch("shelf_update.open_url", return_value=response) as download,
               patch("shelf_update.windows_product_version", side_effect=verify_version),
               patch("shelf_update.start_update_helper", return_value=helper) as restart,
-              patch.object(self.ui, "close") as close):
+              patch.object(self.ui, "exit_window") as close):
             self.root.deiconify()
             self.ui.check_relf_updates_periodically()
             try:
