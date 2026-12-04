@@ -38,7 +38,7 @@ from shelf_checklist import Checklist, ChecklistHistory, LocalItem, catalog_item
 from shelf_checkboxes import checkbox_image, header_image
 from shelf_delete import DELETE, FOLDER, delete_item, deletion_plan
 from shelf_focus import make_modal
-from shelf_icons import category_icon, make_icon, set_button_icon
+from shelf_icons import category_icon, make_icon, reload_spin_frames, set_button_icon
 from shelf_i18n import set_language, tr
 from shelf_menu import AppMenu, DropdownMenu
 from shelf_message import error_detail, message
@@ -424,6 +424,9 @@ class ShelfWindow:
         self.publication_timer = None
         self.relf_update_timer = self.relf_check_timer = None
         self.relf_checking = self.relf_check_manual = False
+        self.relf_refresh_timer = None
+        self.relf_refresh_active = False
+        self.relf_refresh_frame = 0
         self.relf_dialog = None
         self.relf_check_warning = ""
         self.relf_pending = self.relf_staging = None
@@ -1462,10 +1465,31 @@ class ShelfWindow:
             self.relf_checking = True
             self.relf_update_button.grid_remove()
             self.controls()
+            self.relf_refresh_active = True
+            if self.relf_refresh_timer is None:
+                self.advance_relf_refresh_icon()
             self.run_relf_update_task(check_for_update,
                                       lambda latest, error: self.finish_relf_check(executable, latest, error))
 
+    def show_relf_refresh_frame(self):
+        normal, disabled = self.relf_refresh_frames[self.relf_refresh_frame]
+        self.relf_refresh_button.configure(image=(normal, "disabled", disabled))
+
+    def advance_relf_refresh_icon(self):
+        self.relf_refresh_frame = (self.relf_refresh_frame + 1) % len(self.relf_refresh_frames)
+        self.show_relf_refresh_frame()
+        self.relf_refresh_timer = None
+        if self.relf_refresh_active or self.relf_refresh_frame:
+            self.relf_refresh_timer = self.root.after(35, self.advance_relf_refresh_icon)
+
+    def finish_relf_refresh(self):
+        self.relf_refresh_active = False
+        if self.relf_refresh_frame == 0 and self.relf_refresh_timer is not None:
+            self.root.after_cancel(self.relf_refresh_timer)
+            self.relf_refresh_timer = None
+
     def finish_relf_checking(self):
+        self.finish_relf_refresh()
         self.relf_checking = self.relf_check_manual = False
         if self.relf_pending is not None:
             self.relf_update_button.grid()
@@ -1473,6 +1497,7 @@ class ShelfWindow:
 
     def finish_relf_check_with_dialog(self, *, detail="", ready=False):
         if self.root.tk.call("grab", "current", self.root):
+            self.finish_relf_refresh()
             self.relf_update_timer = self.root.after(
                 100, lambda: self.finish_relf_check_with_dialog(detail=detail, ready=ready))
             return
@@ -1652,6 +1677,9 @@ class ShelfWindow:
         if self.relf_check_timer is not None:
             self.root.after_cancel(self.relf_check_timer)
             self.relf_check_timer = None
+        if self.relf_refresh_timer is not None:
+            self.root.after_cancel(self.relf_refresh_timer)
+            self.relf_refresh_timer = None
         self.relf_feed_stopped.set()
         self.relf_update_cancel.set()
         if self.relf_staging is not None:
@@ -1923,6 +1951,10 @@ class ShelfWindow:
             if widget is self.categories_button and self.sidebar_compact:
                 chevron = self.icon_widgets[self.categories_arrow][0]
             self.images[widget] = set_button_icon(widget, name, color, disabled, size, list_chevron=chevron)
+            if widget is self.relf_refresh_button:
+                self.relf_refresh_frames = [self.images[widget], *zip(
+                    reload_spin_frames(widget, color, size), reload_spin_frames(widget, disabled, size))]
+                self.show_relf_refresh_frame()
         else:
             icon = make_icon(self.root, name, color, size)
             widget.configure(image=icon)

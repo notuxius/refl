@@ -66,6 +66,16 @@ def make_icon(master, name, color, size=16):
     return icon
 
 
+def reload_spin_frames(master, color, size):
+    strip = tk.PhotoImage(master=master, data=tinted_strip("reload-spin.png", color), format="png")
+    frames = []
+    for x in range(0, strip.width(), size):
+        frame = tk.PhotoImage(master=master, width=size, height=size)
+        frame.tk.call(str(frame), "copy", str(strip), "-from", x, 0, x + size, size)
+        frames.append(frame)
+    return frames
+
+
 def set_button_icon(button, name, color, disabled_color, size=16, *, list_chevron=None):
     normal = make_icon(button, name, color, size)
     disabled = make_icon(button, name, disabled_color, size)

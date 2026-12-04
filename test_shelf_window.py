@@ -4458,6 +4458,47 @@ class DesktopTest(unittest.TestCase):
                 page.assert_called_once_with(LATEST_RELEASE, headers={"Cache-Control": "no-cache"})
                 page.reset_mock()
 
+    def test_footer_refresh_finishes_a_full_turn_after_fast_checks(self):
+        self.root.deiconify()
+        self.root.update()
+        refresh = self.ui.relf_refresh_button
+        resting_image = refresh.cget("image")
+        frames = self.ui.relf_refresh_frames
+        expected_images = [(normal, "disabled", disabled) for normal, disabled in frames[1:] + frames[:1]]
+        for start in (refresh.invoke, self.ui.check_relf_updates_periodically):
+            with (self.subTest(start=start.__name__),
+                  patch("shelf_window.relf_executable", return_value=self.dest.parent / "Relf.exe"),
+                  patch.object(self.ui, "run_relf_update_task") as run,
+                  patch.object(refresh, "configure", wraps=refresh.configure) as configure):
+                start()
+                self.assertTrue(refresh.instate(["disabled"]))
+                self.assertNotEqual(refresh.cget("image"), resting_image)
+                finish = run.call_args.args[1]
+                finish((__version__, None), None)
+                self.assertFalse(self.ui.relf_checking)
+                self.assertNotEqual(refresh.cget("image"), resting_image)
+                self.wait_for(lambda: self.ui.relf_refresh_timer is None)
+                self.assertEqual(refresh.cget("image"), resting_image)
+                self.assertEqual([call.kwargs["image"] for call in configure.call_args_list
+                                  if "image" in call.kwargs], expected_images)
+                if self.ui.relf_dialog is not None:
+                    self.ui.relf_dialog.destroy()
+
+    def test_footer_refresh_keeps_turning_until_an_automatic_check_finishes(self):
+        refresh = self.ui.relf_refresh_button
+        resting_image = refresh.cget("image")
+        with (patch("shelf_window.relf_executable", return_value=self.dest.parent / "Relf.exe"),
+              patch.object(self.ui, "run_relf_update_task") as run):
+            self.ui.check_relf_updates_periodically()
+            self.wait_for(lambda: refresh.cget("image") == resting_image)
+            self.wait_for(lambda: refresh.cget("image") != resting_image)
+            self.assertTrue(refresh.instate(["disabled"]))
+            self.wait_for(lambda: refresh.cget("image") == resting_image)
+            run.call_args.args[1]((__version__, None), None)
+            self.assertIsNone(self.ui.relf_refresh_timer)
+            self.assertEqual(refresh.cget("image"), resting_image)
+            self.assertTrue(refresh.instate(["!disabled"]))
+
     def test_relf_update_result_waits_for_open_options(self):
         request = GatedPage()
 
@@ -4476,6 +4517,7 @@ class DesktopTest(unittest.TestCase):
             finally:
                 request.resume.set()
             self.wait_for(lambda: self.ui.status.get() == "Relf is up to date.")
+            self.wait_for(lambda: self.ui.relf_refresh_timer is None)
             self.assertIsNone(self.ui.relf_dialog)
             self.assertIs(self.root.grab_current(), options)
             options.close_button.invoke()
@@ -4786,9 +4828,9 @@ class DesktopTest(unittest.TestCase):
               patch("shelf_window.check_for_update", return_value=("0.45.0", None)) as check,
               patch.object(self.root, "after", wraps=self.root.after) as schedule):
             self.ui.start_relf_update_checks()
+            scheduled = schedule.call_args.args
             self.wait_for(lambda: not self.ui.relf_checking)
             check.assert_called_once_with()
-            scheduled = schedule.call_args_list[1].args
             self.assertEqual(scheduled, (24 * 60 * 60 * 1000, self.ui.check_relf_updates_periodically))
 
             self.root.after_cancel(self.ui.relf_check_timer)
