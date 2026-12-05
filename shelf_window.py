@@ -1490,7 +1490,8 @@ class ShelfWindow:
                 self.set_status("Checking for Relf updates…")
             self.relf_check_warning = ""
             self.relf_checking = True
-            self.relf_update_button.grid_remove()
+            if not manual:
+                self.relf_update_button.grid_remove()
             self.controls()
             self.relf_refresh_active = True
             if self.relf_refresh_timer is None:
@@ -1545,6 +1546,8 @@ class ShelfWindow:
         self.relf_next_check_at = monotonic() + delay / 1000
         if self.relf_pending is not None:
             self.relf_update_button.grid()
+        else:
+            self.relf_update_button.grid_remove()
         self.controls()
         self.finish_close_confirmation(issue=issue)
 
@@ -1574,11 +1577,12 @@ class ShelfWindow:
             if self.relf_refresh_button.winfo_exists() and not (self.busy or self.relf_checking):
                 self.relf_refresh_button.configure(state="normal")
 
-    def clear_relf_update(self):
+    def clear_relf_update(self, *, hide_button=True):
         if self.relf_pending is not None:
             discard_update(self.relf_pending[1])
             self.relf_pending = None
-        self.relf_update_button.grid_remove()
+        if hide_button:
+            self.relf_update_button.grid_remove()
 
     def finish_relf_check(self, executable, latest, error):
         if self.exiting:
@@ -1630,7 +1634,7 @@ class ShelfWindow:
                     and previous.checksum == update.checksum and (stage / EXE_NAME).is_file()):
                 self.finish_relf_download(update, stage, None)
                 return
-        self.clear_relf_update()
+        self.clear_relf_update(hide_button=not self.relf_check_manual)
         self.relf_staging = self.run_relf_update_task(
             lambda report: stage_update(executable, update, on_progress=report, cancel=self.relf_update_cancel),
             lambda stage, error: self.finish_relf_download(update, stage, error),
