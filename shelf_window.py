@@ -1569,7 +1569,7 @@ class ShelfWindow:
         version = version or self.relf_latest_version
         if (version, update) != (self.relf_latest_version, self.relf_latest_update):
             self.relf_latest_version, self.relf_latest_update = version, update
-            cached = asdict(update) if update is not None else {"version": version}
+            cached = {**asdict(update), "immutable": True} if update is not None else {"version": version}
             with suppress(OSError):
                 write_preference(self.relf_release_file, json.dumps(cached))
         if update is not None:

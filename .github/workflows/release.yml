@@ -22,8 +22,8 @@ jobs:
     outputs:
       announcement: ${{ steps.sign.outputs.announcement }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.13'
       - name: Check release version
@@ -64,13 +64,36 @@ jobs:
           RELF_UPDATE_TOPIC: ${{ vars.RELF_UPDATE_TOPIC }}
           RELF_UPDATE_PUBLIC_KEY: ${{ vars.RELF_UPDATE_PUBLIC_KEY }}
         run: python -m PyInstaller --noconfirm Relf.spec
+      - name: Sign executable metadata
+        env:
+          RELF_UPDATE_PUBLIC_KEY: ${{ vars.RELF_UPDATE_PUBLIC_KEY }}
+          RELF_UPDATE_SIGNING_KEY: ${{ secrets.RELF_UPDATE_SIGNING_KEY }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $notes = Get-Content -LiteralPath "release-notes/$tag.md" -Raw
+          $signature = @'
+          from hashlib import file_digest
+          import os
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+          key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(os.environ["RELF_UPDATE_SIGNING_KEY"]))
+          if key.public_key().public_bytes_raw() != bytes.fromhex(os.environ["RELF_UPDATE_PUBLIC_KEY"]):
+              raise SystemExit("The release signing keys do not match.")
+          exe = Path("dist/Relf.exe")
+          with exe.open("rb") as handle:
+              digest = file_digest(handle, "sha256").hexdigest()
+          print(key.sign(f"Relf.exe {os.environ['RELEASE_TAG']} {exe.stat().st_size} {digest}".encode("ascii")).hex())
+          '@ | python -
+          if ($LASTEXITCODE -ne 0 -or $signature -cnotmatch '^[0-9a-f]{128}$') { throw 'Could not sign the executable metadata.' }
+          "$($notes.TrimEnd())`n`n<!-- Relf.exe signature $signature -->" | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'relf-release-notes.md')
       - name: Push release tag
         if: github.event_name == 'workflow_dispatch'
         run: 'git push origin "${env:GITHUB_SHA}:refs/tags/$env:RELEASE_TAG"'
       - name: Publish executable
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$env:RELEASE_TAG" "dist/Relf.exe" --verify-tag --notes-file "release-notes/$env:RELEASE_TAG.md" --title "Relf $env:RELEASE_TAG"
+        run: gh release create "$env:RELEASE_TAG" "dist/Relf.exe" --verify-tag --notes-file (Join-Path $env:RUNNER_TEMP 'relf-release-notes.md') --title "Relf $env:RELEASE_TAG"
 
   announce:
     name: Announce published update
@@ -95,7 +118,7 @@ jobs:
               --header 'Cache-Control: no-cache' \
               "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" |
               jq -e --arg tag "$RELEASE_TAG" '
-                .tag_name == $tag and .draft == false and .prerelease == false and
+                .tag_name == $tag and .draft == false and .prerelease == false and .immutable == true and
                 ([.assets[] | select(.name == "Relf.exe" and .state == "uploaded")] |
                   length == 1 and .[0].size > 0 and
                   (.[0].digest // "" | test("^sha256:[0-9a-fA-F]{64}$")))

@@ -65,7 +65,7 @@ class UpdateTest(unittest.TestCase):
 
     def test_only_newer_stable_release_with_verified_executable_is_offered(self):
         checksum = "a" * 64
-        release = {"tag_name": "v0.10.0", "body": "- Release notes",
+        release = {"tag_name": "v0.10.0", "body": "- Release notes", "immutable": True,
                    "assets": [{"name": "Relf.exe", "state": "uploaded", "size": 123,
                                "digest": f"sha256:{checksum}"}]}
         with (patch("shelf_update.__version__", "0.9.0"),
@@ -77,10 +77,24 @@ class UpdateTest(unittest.TestCase):
                                     ({"prerelease": True}, None), ({"draft": True}, None)):
                 page.return_value = json.dumps(release | fields)
                 self.assertEqual(check_for_update(), (version, None))
+            page.return_value = json.dumps(release | {"immutable": False})
+            with self.assertRaisesRegex(ValueError, "not immutable"):
+                check_for_update()
             for asset in ({"name": "anything.exe"}, {"state": "new"}, {"digest": None}, {"digest": "sha256:abcd"}):
                 page.return_value = json.dumps(release | {"assets": [release["assets"][0] | asset]})
                 with self.assertRaises(ValueError):
                     check_for_update()
+
+    def test_publisher_signature_covers_version_size_and_digest(self):
+        from shelf_update import checked_update
+
+        key = Ed25519PrivateKey.generate()
+        checksum = "a" * 64
+        signature = key.sign(f"Relf.exe v1.0.0 123 {checksum}".encode("ascii")).hex()
+        with patch("shelf_update.relf_update_feed", return_value=("relf-test", key.public_key())):
+            self.assertEqual(checked_update("1.0.0", "", 123, checksum, signature).signature, signature)
+            with self.assertRaisesRegex(ValueError, "publisher"):
+                checked_update("1.0.0", "", 124, checksum, signature)
 
     def test_update_check_reports_github_rate_limit(self):
         for error in (GitHubRateLimited(), HTTPError(LATEST_RELEASE, 429, "Too Many Requests", {}, None)):
@@ -93,10 +107,12 @@ class UpdateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch("shelf_update.__version__", "0.45.2"):
             path = Path(tmp) / "latest-relf-release.json"
             path.write_text(json.dumps(valid), encoding="utf-8")
+            self.assertEqual(read_cached_release(path), ("1.0.0", None))
+            path.write_text(json.dumps(valid | {"immutable": True}), encoding="utf-8")
             self.assertEqual(read_cached_release(path), ("1.0.0", RelfUpdate(**valid)))
             for fields, version in (({"version": "0.45.2"}, "0.45.2"), ({"version": "../v1.0.0"}, None),
                                     ({"checksum": "bad"}, "1.0.0"), ({"size": -1}, "1.0.0")):
-                path.write_text(json.dumps(valid | fields), encoding="utf-8")
+                path.write_text(json.dumps(valid | {"immutable": True} | fields), encoding="utf-8")
                 self.assertEqual(read_cached_release(path), (version, None))
 
     def test_download_checks_sha256_and_executable_version(self):
