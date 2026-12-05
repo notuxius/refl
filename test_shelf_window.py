@@ -5067,6 +5067,38 @@ class DesktopTest(unittest.TestCase):
             pointer.return_value = off_button
             self.wait_for(lambda: not tip_visible())
 
+    def test_footer_refresh_shows_rate_limit_until_it_expires(self):
+        self.root.deiconify()
+        self.root.update()
+        refresh = self.ui.relf_refresh_button
+        resting_image = refresh.cget("image")
+        x, y = refresh.winfo_width() // 2, refresh.winfo_height() // 2
+        over_button = (refresh.winfo_rootx() + x, refresh.winfo_rooty() + y)
+        rate_limit = RelfUpdateRateLimited()
+        deadline = monotonic() + 3
+
+        def tip_visible(text):
+            return any(isinstance(widget, ttk.Label) and widget.winfo_ismapped() and widget.cget("text") == text
+                       for widget in self.root.winfo_children())
+
+        with (patch("shelf_window.relf_executable", return_value=self.dest.parent / "Relf.exe"),
+              patch("shelf_window.check_for_update", side_effect=rate_limit),
+              patch("shelf_window.github_wait_seconds", side_effect=lambda: max(0, deadline - monotonic())),
+              patch.object(refresh, "winfo_pointerxy", return_value=over_button)):
+            self.ui.check_relf_updates(manual=False)
+            self.wait_for(lambda: self.ui.relf_refresh_timer is None)
+            self.assertNotEqual(refresh.cget("image"), resting_image)
+            normal, disabled = self.ui.relf_rate_limit_images
+            self.assertEqual(tuple(map(str, refresh.cget("image"))), (str(normal), "disabled", str(disabled)))
+            self.assertEqual(normal.width(), self.ui.images[refresh][0].width())
+            self.assertFalse(refresh.instate(["disabled"]))
+
+            refresh.event_generate("<Motion>", x=x, y=y)
+            self.wait_for(lambda: tip_visible(str(rate_limit)))
+            self.wait_for(lambda: tip_visible("Check for Relf updates"))
+            self.assertEqual(refresh.cget("image"), resting_image)
+            self.assertIsNone(self.ui.relf_rate_limit_timer)
+
     def test_footer_refresh_checks_github_again_and_shows_the_latest_version(self):
         refresh = self.ui.relf_refresh_button
         notice = self.ui.relf_update_button

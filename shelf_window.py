@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 from checklist_window import ChecklistWindow
 from companion_buttons import install_and_restore
-from fetch_sources import PORTABLE_ARCHIVES, Recipe
+from fetch_sources import PORTABLE_ARCHIVES, Recipe, github_wait_seconds
 from fetch_store import (DOWNGRADE_SKIPPED, FILES_IN_USE, WAITING_FOR_CLOSE, Result, apply_published_settings,
                          defer_app_install, file_in_use, is_folder_target, pending_outside_channel, pending_result, read_state,
                          target_for_version)
@@ -434,6 +434,7 @@ class ShelfWindow:
         self.relf_refresh_timer = None
         self.relf_refresh_active = False
         self.relf_refresh_frame = 0
+        self.relf_rate_limit = self.relf_rate_limit_timer = None
         self.relf_dialog = None
         self.relf_check_warning = ""
         self.relf_pending = self.relf_staging = None
@@ -1377,7 +1378,7 @@ class ShelfWindow:
         self.icon_widgets[refresh] = ("reload", "text", 16)
         refresh.grid(row=0, column=5, padx=(BUTTON_GAP, 2))
         refresh.bind("<Return>", lambda _: refresh.invoke())
-        FullTextTooltip(refresh, lambda _x, _y: tr(CHECK_RELF_UPDATES))
+        FullTextTooltip(refresh, self.relf_refresh_tooltip)
         ttk.Label(footer, text=f"v{__version__}", style="Footer.TLabel").grid(row=0, column=6)
         ttk.Sizegrip(footer).grid(row=0, column=7, padx=(4, 0), sticky="se")
         status_label = FittedLabel(footer, anchor="w", style="Footer.TLabel")
@@ -1494,8 +1495,31 @@ class ShelfWindow:
             self.run_relf_update_task(check_for_update,
                                       lambda latest, error: self.finish_relf_check(executable, latest, error))
 
+    def relf_refresh_tooltip(self, _x, _y):
+        return tr(error_detail(self.relf_rate_limit) if self.relf_rate_limit is not None else CHECK_RELF_UPDATES)
+
+    def set_relf_rate_limit(self, error):
+        if self.relf_rate_limit_timer is not None:
+            self.root.after_cancel(self.relf_rate_limit_timer)
+            self.relf_rate_limit_timer = None
+        self.relf_rate_limit = error if isinstance(error, RelfUpdateRateLimited) else None
+        if self.relf_rate_limit is not None and (delay := github_wait_seconds()):
+            self.relf_rate_limit_timer = self.root.after(ceil(delay * 1000), self.expire_relf_rate_limit)
+        if not (self.relf_refresh_active or self.relf_refresh_frame):
+            self.show_relf_refresh_frame()
+
+    def expire_relf_rate_limit(self):
+        if delay := github_wait_seconds():
+            self.relf_rate_limit_timer = self.root.after(ceil(delay * 1000), self.expire_relf_rate_limit)
+        else:
+            self.relf_rate_limit_timer = None
+            self.set_relf_rate_limit(None)
+
     def show_relf_refresh_frame(self):
-        normal, disabled = self.relf_refresh_frames[self.relf_refresh_frame]
+        if self.relf_rate_limit is not None and not (self.relf_refresh_active or self.relf_refresh_frame):
+            normal, disabled = self.relf_rate_limit_images
+        else:
+            normal, disabled = self.relf_refresh_frames[self.relf_refresh_frame]
         self.relf_refresh_button.configure(image=(normal, "disabled", disabled))
 
     def advance_relf_refresh_icon(self):
@@ -1507,9 +1531,12 @@ class ShelfWindow:
 
     def finish_relf_refresh(self):
         self.relf_refresh_active = False
-        if self.relf_refresh_frame == 0 and self.relf_refresh_timer is not None:
-            self.root.after_cancel(self.relf_refresh_timer)
-            self.relf_refresh_timer = None
+        if not self.relf_refresh_frame:
+            if self.relf_refresh_timer is not None:
+                self.root.after_cancel(self.relf_refresh_timer)
+                self.relf_refresh_timer = None
+            if self.relf_rate_limit is not None:
+                self.show_relf_refresh_frame()
 
     def finish_relf_checking(self, *, issue=None):
         self.finish_relf_refresh()
@@ -1557,6 +1584,7 @@ class ShelfWindow:
         if self.exiting:
             self.finish_relf_checking()
             return
+        self.set_relf_rate_limit(error)
         announced = self.relf_announced_version
         if error is not None:
             warning = message("Could not check for Relf updates: {error}", error=error_detail(error))
@@ -1720,6 +1748,9 @@ class ShelfWindow:
         if self.relf_refresh_timer is not None:
             self.root.after_cancel(self.relf_refresh_timer)
             self.relf_refresh_timer = None
+        if self.relf_rate_limit_timer is not None:
+            self.root.after_cancel(self.relf_rate_limit_timer)
+            self.relf_rate_limit_timer = None
         self.relf_feed_stopped.set()
         self.relf_update_cancel.set()
         if self.relf_staging is not None:
@@ -1993,6 +2024,8 @@ class ShelfWindow:
             if widget is self.relf_refresh_button:
                 self.relf_refresh_frames = [self.images[widget], *zip(
                     reload_spin_frames(widget, color, size), reload_spin_frames(widget, disabled, size))]
+                self.relf_rate_limit_images = tuple(make_icon(widget, "reload-rate-limited", tint, size)
+                                                    for tint in (color, disabled))
                 self.show_relf_refresh_frame()
         else:
             icon = make_icon(self.root, name, color, size)

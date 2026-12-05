@@ -63,8 +63,8 @@ def make_icon(master, name, color, size=16):
                        down=name == "triangle_down")
         return icon
     y, cell_width = {16: (0, 20), 20: (16, 20), 28: (36, 28)}[size]
-    if name == "checkmark":
-        filename, x = "checkmark.png", 0
+    if name in ("checkmark", "reload-rate-limited"):
+        filename, x = f"{name}.png", 0
     else:
         # Each tile is aligned to both cell widths, so no icon crosses a tile boundary.
         tile, x = divmod(NAMES.index(name) * cell_width, 140)
