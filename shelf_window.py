@@ -3324,7 +3324,7 @@ def main():
     stage_window(root)
     window = ShelfWindow(root, args.recipes.resolve(), dest, args.targets or dest / "targets.json",
                          app_folder=app_folder, previous_versions=previous_versions)
-    map_staged_window(root, zoomed=window.window_maximized)
+    map_staged_window(root, zoomed=window.window_maximized, prepare_maximize=True)
     show_window(root)
     try:
         if failure := finish_relaunch():

@@ -44,18 +44,26 @@ def stage_window(window):
 def _cloak_frame(window, cloaked):
     hwnd = wintypes.HWND(int(window.frame(), 0))
     value = wintypes.BOOL(cloaked)
-    ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 13, ctypes.byref(value), ctypes.sizeof(value))  # DWMWA_CLOAK
+    return ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 13, ctypes.byref(value), ctypes.sizeof(value)) == 0
 
 
-def map_staged_window(window, *, zoomed=False):
+def map_staged_window(window, *, zoomed=False, prepare_maximize=False):
     if sys.platform == "win32":
         # Let Tk create the native frame while withdrawn, then hide it from DWM before mapping.
         window.update_idletasks()
-        _cloak_frame(window, True)
+        cloaked = _cloak_frame(window, True)
         if zoomed:
             window.state("zoomed")
         else:
             window.deiconify()
+            if prepare_maximize and cloaked:
+                # Paint the real frame at its maximized size before the first visible resize.
+                window.attributes("-alpha", 1)
+                window.state("zoomed")
+                try:
+                    _finish_paint(window)
+                finally:
+                    window.state("normal")
 
 
 def _finish_paint(window):

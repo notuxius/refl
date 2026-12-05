@@ -2600,6 +2600,14 @@ class DesktopTest(unittest.TestCase):
             try:
                 root.update()
                 frame = wintypes.HWND(int(root.frame(), 0))
+                opacity = wintypes.BYTE()
+
+                def native_opacity():
+                    self.assertTrue(ctypes.windll.user32.GetLayeredWindowAttributes(
+                        frame, None, ctypes.byref(opacity), None))
+                    return opacity.value
+
+                self.assertEqual(native_opacity(), 255)
                 widgets = (ui.tree, ui.title_label, ui.sidebar)
                 painted = set()
                 for widget in widgets:
@@ -2613,7 +2621,11 @@ class DesktopTest(unittest.TestCase):
                             self.assertEqual(root.state(), state)
                             self.assertEqual(root.attributes("-alpha"), 0 if state == "iconic" else 1)
                             self.assertEqual(native_cloak_state(root), 0)
+                            self.assertEqual(native_opacity(), 0 if state == "iconic" else 255)
 
+                    for _ in range(2):
+                        run_command(0xF030, "zoomed")
+                        run_command(0xF120, "normal")
                     for state in ("normal", "zoomed"):
                         if state == "zoomed":
                             run_command(0xF030, "zoomed")  # SC_MAXIMIZE
@@ -3352,11 +3364,13 @@ class DesktopTest(unittest.TestCase):
         self.assertEqual(originals, {path: path.read_bytes() for path in paths})
 
     @unittest.skipUnless(sys.platform == "win32", "Windows startup presentation")
-    def test_startup_maps_only_at_final_window_placement(self):
+    def test_startup_paints_maximized_frame_before_revealing_saved_placement(self):
+        import shelf_paint
+
         argv = ["Relf", "--recipes", str(self.ui.catalog), "--dest", str(self.dest)]
         placement = self.ui.window_file
         placement.parent.mkdir(parents=True, exist_ok=True)
-        update_idletasks = tk.Tk.update_idletasks
+        finish_paint = shelf_paint._finish_paint
         deiconify, state = tk.Tk.deiconify, tk.Tk.state
 
         def observe_deiconify(root):
@@ -3364,7 +3378,7 @@ class DesktopTest(unittest.TestCase):
             return deiconify(root)
 
         def observe_state(root, newstate=None):
-            if newstate == "zoomed":
+            if newstate in ("normal", "zoomed"):
                 self.assertEqual(native_cloak_state(root), 1)
             return state(root, newstate)
 
@@ -3375,17 +3389,22 @@ class DesktopTest(unittest.TestCase):
             with self.subTest(mode=mode):
                 if mode is not None:
                     placement.write_text(f"{mode} 81 72 870 510\n", encoding="utf-8")
-                mapped = set()
+                painted = []
 
                 def observe(root):
-                    update_idletasks(root)
-                    if root.winfo_viewable():
-                        mapped.add(presentation(root))
+                    finish_paint(root)
+                    self.assertEqual(native_cloak_state(root), 1)
+                    painted.append(presentation(root))
+                    if mode != "zoomed" and root.state() == "zoomed":
+                        self.assertEqual(root.attributes("-alpha"), 1)
 
                 def check(root):
                     try:
                         root.update()
-                        self.assertEqual(mapped, {presentation(root)})
+                        expected = ["zoomed"] if mode == "zoomed" else ["zoomed", "normal"]
+                        self.assertEqual([state for _, _, state in painted], expected)
+                        self.assertEqual(painted[-1], presentation(root))
+                        self.assertTrue(all(frame == root.frame() for frame, _, _ in painted))
                         self.assertEqual(root.state(), mode or "normal")
                         self.assertEqual(root.attributes("-alpha"), 1)
                         self.assertEqual(native_cloak_state(root), 0)
@@ -3397,8 +3416,20 @@ class DesktopTest(unittest.TestCase):
                 with (patch.object(sys, "argv", argv), patch("shelf_window.preference_path", return_value=self.appearance),
                       patch.object(ShelfWindow, "start_relf_update_checks"), patch("shelf_window.finish_relaunch"),
                       patch.object(tk.Tk, "deiconify", observe_deiconify), patch.object(tk.Tk, "state", observe_state),
-                      patch.object(tk.Tk, "update_idletasks", observe), patch.object(tk.Tk, "mainloop", check)):
+                      patch.object(shelf_paint, "_finish_paint", observe), patch.object(tk.Tk, "mainloop", check)):
                     main()
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows startup presentation")
+    def test_startup_skips_hidden_maximize_if_windows_cannot_cloak_the_frame(self):
+        import shelf_paint
+
+        shelf_paint.stage_window(self.root)
+        with (patch.object(shelf_paint, "_cloak_frame", return_value=False),
+              patch.object(shelf_paint, "_finish_paint") as paint):
+            shelf_paint.map_staged_window(self.root, prepare_maximize=True)
+            paint.assert_not_called()
+        self.assertEqual(self.root.state(), "normal")
+        self.assertEqual(self.root.attributes("-alpha"), 0)
 
     def test_main_window_restores_size_and_position_on_reopen(self):
         def reopen():
