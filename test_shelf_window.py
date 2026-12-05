@@ -2584,6 +2584,55 @@ class DesktopTest(unittest.TestCase):
                 self.assertTrue(all((widget, 0.0) in painted for widget in widgets))
                 self.assertEqual(root.attributes("-alpha"), 1)
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows caption presentation")
+    def test_native_window_commands_paint_before_revealing_restored_window(self):
+        argv = ["Relf", "--recipes", str(self.ui.catalog), "--dest", str(self.dest)]
+        dwm = ctypes.windll.dwmapi
+        post = ctypes.windll.user32.PostMessageW
+        post.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+        ui = None
+
+        def remember_window(window):
+            nonlocal ui
+            ui = window
+
+        def check(root):
+            try:
+                root.update()
+                frame = wintypes.HWND(int(root.frame(), 0))
+                widgets = (ui.tree, ui.title_label, ui.sidebar)
+                painted = set()
+                for widget in widgets:
+                    widget.bind("<Expose>", lambda event: painted.add(
+                        (event.widget, root.attributes("-alpha"))), add="+")
+                with patch.object(dwm, "DwmSetWindowAttribute", wraps=dwm.DwmSetWindowAttribute) as set_attribute:
+                    def run_command(command, state):
+                        with self.subTest(state=state):
+                            self.assertTrue(post(frame, 0x0112, command, 0))  # WM_SYSCOMMAND
+                            root.update()
+                            self.assertEqual(root.state(), state)
+                            self.assertEqual(root.attributes("-alpha"), 0 if state == "iconic" else 1)
+                            self.assertEqual(native_cloak_state(root), 0)
+
+                    for state in ("normal", "zoomed"):
+                        if state == "zoomed":
+                            run_command(0xF030, "zoomed")  # SC_MAXIMIZE
+                        run_command(0xF020, "iconic")  # SC_MINIMIZE
+                        painted.clear()
+                        run_command(0xF120, state)  # SC_RESTORE
+                        with self.subTest(restored=state):
+                            self.assertTrue(all((widget, 0.0) in painted for widget in widgets), painted)
+                    run_command(0xF120, "normal")
+                    set_attribute.assert_not_called()
+            finally:
+                root.destroy()
+
+        with (patch.object(sys, "argv", argv), patch("shelf_window.preference_path", return_value=self.appearance),
+              patch.object(ShelfWindow, "start_relf_update_checks", remember_window),
+              patch("shelf_window.finish_relaunch"),
+              patch.object(tk.Tk, "mainloop", check)):
+            main()
+
     def test_resizing_skips_writes_for_rows_that_still_fit(self):
         self.root.geometry("1120x680")
         self.root.deiconify()
@@ -3369,13 +3418,21 @@ class DesktopTest(unittest.TestCase):
         ui = reopen()
         self.assertEqual(ui.root.geometry(), geometry)
         if sys.platform == "win32":
-            ui.root.state("zoomed")
+            post = ctypes.windll.user32.PostMessageW
+            post.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+            frame = int(ui.root.frame(), 0)
+            self.assertTrue(post(frame, 0x0112, 0xF030, 0))  # WM_SYSCOMMAND / SC_MAXIMIZE
             ui.root.update()
+            self.assertEqual(ui.root.state(), "zoomed")
+            self.assertEqual(int(ui.root.frame(), 0), frame)
             ui.close()
             ui = reopen()
             self.assertEqual(ui.root.state(), "zoomed")
-            ui.root.state("normal")
+            frame = int(ui.root.frame(), 0)
+            self.assertTrue(post(frame, 0x0112, 0xF120, 0))  # WM_SYSCOMMAND / SC_RESTORE
             ui.root.update()
+            self.assertEqual(ui.root.state(), "normal")
+            self.assertEqual(int(ui.root.frame(), 0), frame)
             self.assertEqual(ui.root.geometry(), geometry)
         ui.close()
 

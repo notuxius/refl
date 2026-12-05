@@ -83,18 +83,18 @@ def show_window(window):
             _finish_paint(window)
             if window.winfo_viewable():
                 window.attributes("-alpha", 1)
-                _cloak_frame(window, False)
 
         def hide_on_unmap(event):
             if event.widget is window:
                 window.attributes("-alpha", 0)
 
         def reveal_on_map(event):
-            if event.widget is window:
+            if event.widget is window and window.attributes("-alpha") == 0:
                 reveal()
 
         reveal()
-        # Stage the window while hidden so Windows cannot present half-painted children on restore.
+        _cloak_frame(window, False)
+        # Arm the paint gate while hidden, before Windows restores the frame.
         window.bind("<Unmap>", hide_on_unmap, add="+")
         window.bind("<Map>", reveal_on_map, add="+")
 

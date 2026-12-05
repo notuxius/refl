@@ -486,6 +486,7 @@ class ShelfWindow:
         self.mode = tk.StringVar(root, value=mode)
         self.palette_name = tk.StringVar(root, value=palette_name)
         self.palette = None
+        self.applied_titlebar = None
         self.theme_timer = None
 
         self.view = tk.StringVar(root, value="all")
@@ -1727,7 +1728,14 @@ class ShelfWindow:
 
     def on_map(self, event):
         if event.widget is self.root and self.palette is not None:
-            style_titlebar(self.root, self.palette.is_dark)
+            self.apply_titlebar()
+
+    def apply_titlebar(self):
+        if sys.platform == "win32":
+            appearance = self.root.frame(), self.palette.is_dark
+            if appearance != self.applied_titlebar:
+                style_titlebar(self.root, self.palette.is_dark)
+                self.applied_titlebar = appearance
 
     def on_destroy(self, event):
         if event.widget is not self.root:
@@ -2010,7 +2018,7 @@ class ShelfWindow:
         for menu in (self.app_menu, self.category_menu, self.more_menu):
             menu.refresh_icons(palette)
         if self.root.winfo_ismapped():
-            style_titlebar(self.root, palette.is_dark)
+            self.apply_titlebar()
         if self.options is not None:
             self.options.apply_theme(palette)
         if self.editor is not None:
