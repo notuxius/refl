@@ -4653,12 +4653,30 @@ class DesktopTest(unittest.TestCase):
         Path(key).write_text(json.dumps({"id": "alpha", "github": "owner/tool", "asset_pattern": "tool.exe"}))
         self.ui.reload()
         self.ui.change_language("uk")
+        self.root.deiconify()
+        self.root.update()
+        refresh = self.ui.relf_refresh_button
+        normal_image = refresh.cget("image")
+        normal_badge, disabled_badge = self.ui.relf_rate_limit_images
+        badged_image = (str(normal_badge), "disabled", str(disabled_badge))
+
         with (patch("fetch_sources._github_reset", time() + 60),
               patch("urllib.request.OpenerDirector.open") as request):
             self.ui.start("fetch", key=key)
             try:
                 self.wait_for(lambda: self.ui.status.get() == "Очікування")
                 self.assertEqual(self.ui.tree.set(key, "Status"), "Очікування")
+                self.wait_for(lambda: tuple(map(str, refresh.cget("image"))) == badged_image)
+                self.assertTrue(refresh.instate(["disabled"]))
+                x, y = refresh.winfo_width() // 2, refresh.winfo_height() // 2
+                pointer = refresh.winfo_rootx() + x, refresh.winfo_rooty() + y
+                tooltip = tr(str(RelfUpdateRateLimited()))
+                with patch.object(refresh, "winfo_pointerxy", return_value=pointer):
+                    refresh.event_generate("<Motion>", x=x, y=y)
+                    self.wait_for(lambda: any(isinstance(widget, ttk.Label) and widget.winfo_ismapped()
+                                              and widget.cget("text") == tooltip
+                                              for widget in self.root.winfo_children()))
+                    refresh.event_generate("<Leave>")
                 self.assertEqual(self.ui.view_counts["progress"].get(), "1")
                 self.ui.nav_buttons["progress"].invoke()
                 self.assertEqual(self.ui.tree.get_children(), (key,))
@@ -4666,6 +4684,7 @@ class DesktopTest(unittest.TestCase):
                 self.ui.cancel(key)
                 self.wait_until_idle()
             request.assert_not_called()
+        self.wait_for(lambda: refresh.cget("image") == normal_image)
         self.assertEqual(self.ui.results[key].status, "Unknown")
         self.assertEqual(self.ui.view_counts["progress"].get(), "0")
 
@@ -5074,7 +5093,7 @@ class DesktopTest(unittest.TestCase):
         resting_image = refresh.cget("image")
         x, y = refresh.winfo_width() // 2, refresh.winfo_height() // 2
         over_button = (refresh.winfo_rootx() + x, refresh.winfo_rooty() + y)
-        rate_limit = RelfUpdateRateLimited()
+        rate_limit = RelfUpdateRateLimited(reset_known=True)
         deadline = monotonic() + 3
 
         def tip_visible(text):
@@ -5097,7 +5116,6 @@ class DesktopTest(unittest.TestCase):
             self.wait_for(lambda: tip_visible(str(rate_limit)))
             self.wait_for(lambda: tip_visible("Check for Relf updates"))
             self.assertEqual(refresh.cget("image"), resting_image)
-            self.assertIsNone(self.ui.relf_rate_limit_timer)
 
     def test_footer_refresh_checks_github_again_and_shows_the_latest_version(self):
         refresh = self.ui.relf_refresh_button

@@ -32,11 +32,13 @@ RELEASE_DOWNLOAD = "https://github.com/notuxius/refl/releases/download"
 NTFY_URL = "https://ntfy.sh"
 EXE_NAME = "Relf.exe"
 RELF_VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
+RELF_UPDATE_RATE_LIMIT_NOTICE = "GitHub is limiting update checks. Try again later."
 
 
 class RelfUpdateRateLimited(ValueError):
-    def __init__(self):
-        super().__init__(message("GitHub is limiting update checks. Try again later."))
+    def __init__(self, *, reset_known=False):
+        super().__init__(message(RELF_UPDATE_RATE_LIMIT_NOTICE))
+        self.reset_known = reset_known
 
 
 @dataclass(frozen=True)
@@ -166,7 +168,7 @@ def check_for_update():
             raise RelfUpdateRateLimited() from exc
         raise
     except GitHubRateLimited as exc:
-        raise RelfUpdateRateLimited() from exc
+        raise RelfUpdateRateLimited(reset_known=True) from exc
     finally:
         defer_github_checks.reset(token)
     if release.get("draft") or release.get("prerelease"):
