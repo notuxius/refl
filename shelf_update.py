@@ -45,6 +45,7 @@ class RelfUpdate:
     notes: str
     size: int
     checksum: str
+    signature: str | None = None
 
 
 def is_newer_version(version, current=None):
@@ -112,12 +113,21 @@ def listen_for_relf_releases(topic, public_key, notify, stopped):
         delay = min(delay * 2, 60)
 
 
-def checked_update(version, notes, size, checksum):
+def checked_update(version, notes, size, checksum, signature=None):
     if type(size) is not int or size <= 0:
         raise ValueError("The GitHub release is missing verification information for Relf.exe.")
     if not isinstance(notes, str):
         raise ValueError("The GitHub release notes could not be read.")
-    return RelfUpdate(version, notes, size, sha256(checksum))
+    checksum = sha256(checksum)
+    feed = relf_update_feed()
+    if feed is not None:
+        try:
+            if not isinstance(signature, str) or not re.fullmatch(r"[0-9a-f]{128}", signature):
+                raise ValueError("Missing executable signature")
+            feed[1].verify(bytes.fromhex(signature), f"Relf.exe v{version} {size} {checksum}".encode("ascii"))
+        except (ValueError, InvalidSignature) as exc:
+            raise ValueError("Relf could not verify the update publisher's signature.") from exc
+    return RelfUpdate(version, notes, size, checksum, signature)
 
 
 def read_cached_release(path):
@@ -129,9 +139,10 @@ def read_cached_release(path):
         newer = is_newer_version(version)
     except (OSError, ValueError, TypeError, KeyError):
         return None, None
-    if newer and "size" in release:
+    if newer and release.get("immutable") is True and "size" in release:
         try:
-            return version, checked_update(version, release["notes"], release["size"], release["checksum"])
+            return version, checked_update(version, release["notes"], release["size"], release["checksum"],
+                                           release.get("signature"))
         except (ValueError, TypeError, KeyError):
             pass
     return version, None
@@ -165,6 +176,8 @@ def check_for_update():
         raise ValueError("The GitHub release has an invalid Relf version.")
     if not is_newer_version(version):
         return version, None
+    if release.get("immutable") is not True:
+        raise ValueError("The GitHub release is not immutable.")
     assets = [asset for asset in release["assets"]
               if asset["name"] == EXE_NAME and asset["state"] == "uploaded"]
     if len(assets) != 1:
@@ -173,7 +186,14 @@ def check_for_update():
     algorithm, _, checksum = (asset.get("digest") or "").partition(":")
     if algorithm != "sha256":
         raise ValueError("The GitHub release is missing verification information for Relf.exe.")
-    return version, checked_update(version, release.get("body") or "", asset["size"], checksum)
+    notes = release.get("body") or ""
+    signature = None
+    if isinstance(notes, str):
+        marker = re.search(r"\n<!-- Relf.exe signature ([0-9a-f]{128}) -->\s*\Z", notes)
+        if marker:
+            signature = marker[1]
+            notes = notes[:marker.start()].rstrip()
+    return version, checked_update(version, notes, asset["size"], checksum, signature)
 
 
 def download_update(update, staged, *, on_progress=None):
