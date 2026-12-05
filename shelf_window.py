@@ -44,7 +44,7 @@ from shelf_i18n import set_language, tr
 from shelf_menu import AppMenu, DropdownMenu
 from shelf_message import error_detail, message
 from shelf_options import OptionsWindow, read_language
-from shelf_paint import keep_view_visible, show_window, stage_window
+from shelf_paint import keep_view_visible, map_staged_window, show_window, stage_window
 from shelf_portable_install import install_portable_item, installed_launcher, portable_folder
 from shelf_progress import DownloadProgress
 from shelf_running_app import app_is_running, close_running_app
@@ -138,11 +138,11 @@ def confirmation_dialog(parent, palette, detail, *, title="Close", names=(), but
     yes.bind("<Return>", lambda _: yes.invoke())
     dialog.bind("<Escape>", lambda _: resolve())
     initial_geometry(dialog, 0, 0, parent=parent)
+    map_staged_window(dialog)
+    style_titlebar(dialog, palette.is_dark, palette=palette)
     make_modal(dialog)
     no.focus_set()
     show_window(dialog)
-    # Revealing the dialog can replace its native window frame.
-    style_titlebar(dialog, palette.is_dark, palette=palette)
     if on_ready is not None:
         on_ready(resolve)
     parent.wait_window(dialog)
@@ -195,6 +195,7 @@ def deletion_dialog(parent, palette, mode, name, detail, paths=(), *, blocked=Fa
         delete.bind("<Return>", lambda _: delete.invoke())
     dialog.bind("<Escape>", lambda _: dialog.destroy())
     initial_geometry(dialog, 0, 0, parent=parent)
+    map_staged_window(dialog)
     style_titlebar(dialog, palette.is_dark)
     make_modal(dialog)
     cancel.focus_set()
@@ -247,6 +248,7 @@ class RelfUpdateDialog(tk.Toplevel):
         close.bind("<Return>", lambda _: close.invoke())
         self.bind("<Escape>", lambda _: self.destroy())
         initial_geometry(self, 0, 0, parent=parent)
+        map_staged_window(self)
         style_titlebar(self, palette.is_dark)
         make_modal(self)
         close.focus_set()
@@ -565,9 +567,10 @@ class ShelfWindow:
         self.normal_window_bounds = (x, y, width, height)
         self.root.geometry(f"{width}x{height}+{x}+{y}")
         if mode == "zoomed" and sys.platform == "win32":
-            self.root.update_idletasks()
-            self.root.state("zoomed")
             self.window_maximized = True
+            if self.root.state() != "withdrawn":
+                self.root.update_idletasks()
+                self.root.state("zoomed")
 
     def track_window(self, event=None):
         if event is not None and event.widget is not self.root:
@@ -2496,6 +2499,7 @@ class ShelfWindow:
         dialog.bind("<Escape>", lambda _: dialog.destroy())
         dialog.bind("<Return>", lambda _: confirm())
         initial_geometry(dialog, 0, 0, parent=self.root)
+        map_staged_window(dialog)
         style_titlebar(dialog, self.palette.is_dark)
         make_modal(dialog)
         choice.focus_set()
@@ -3309,14 +3313,10 @@ def main():
     if sys.platform == "win32":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Relf.Desktop")
     root = tk.Tk()
-    if sys.platform == "win32":
-        # Layout can run Tk idle tasks before the saved window placement is applied.
-        root.withdraw()
     stage_window(root)
     window = ShelfWindow(root, args.recipes.resolve(), dest, args.targets or dest / "targets.json",
                          app_folder=app_folder, previous_versions=previous_versions)
-    if root.state() == "withdrawn":
-        root.deiconify()
+    map_staged_window(root, zoomed=window.window_maximized)
     show_window(root)
     try:
         if failure := finish_relaunch():

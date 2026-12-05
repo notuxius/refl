@@ -11,7 +11,7 @@ from shelf_i18n import LANGUAGES, tr
 from shelf_icons import make_icon, set_button_icon
 from shelf_language_menu import LanguageMenu
 from shelf_message import error_detail
-from shelf_paint import stage_window
+from shelf_paint import map_staged_window, stage_window
 from shelf_scroll import grid_scrollable
 from shelf_text import FittedLabel
 from shelf_theme import BUTTON_GAP, PALETTES, THEME_MODES, initial_geometry, style_titlebar, write_preference
@@ -148,6 +148,7 @@ class OptionsWindow(tk.Toplevel):
         self.apply_language(language)
         self.apply_theme(palette)
         self.fit_controls()
+        map_staged_window(self)
         make_modal(self)
         self.mode_buttons[mode.get()].focus_set()
 

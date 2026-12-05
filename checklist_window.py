@@ -16,7 +16,7 @@ from shelf_focus import clear_button_focus, make_modal
 from shelf_i18n import tr
 from shelf_icons import set_button_icon
 from shelf_message import error_detail, message
-from shelf_paint import stage_window
+from shelf_paint import map_staged_window, stage_window
 from shelf_scroll import grid_scrollable
 from shelf_text import FittedLabel, FittedTreeview
 from shelf_theme import BUTTON_GAP, combobox, initial_geometry, style_titlebar
@@ -144,6 +144,7 @@ class ChecklistWindow(tk.Toplevel):
         self.bind("<Map>", lambda e: style_titlebar(self, self.palette.is_dark) if e.widget is self else None)
         self.apply_theme(palette)
         initial_geometry(self, 730, 540, parent=parent)
+        map_staged_window(self)
         make_modal(self)
         self.tabs.focus_set()
 

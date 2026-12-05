@@ -15,7 +15,7 @@ from shelf_focus import make_modal
 from shelf_i18n import tr
 from shelf_icons import make_icon, set_button_icon
 from shelf_message import error_detail
-from shelf_paint import show_window, stage_window
+from shelf_paint import map_staged_window, show_window, stage_window
 from shelf_theme import BUTTON_GAP, combobox, initial_geometry, style_titlebar
 
 
@@ -98,6 +98,7 @@ class CategoryDialog(tk.Toplevel):
         field.bind("<Return>", lambda _: save.invoke())
         self.bind("<Escape>", lambda _: self.destroy())
         initial_geometry(self, 0, 0, parent=parent)
+        map_staged_window(self)
         style_titlebar(self, palette.is_dark)
         make_modal(self)
         field.focus_set()

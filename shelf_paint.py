@@ -37,7 +37,25 @@ if sys.platform == "win32":
 
 def stage_window(window):
     if sys.platform == "win32":
+        window.withdraw()
         window.attributes("-alpha", 0)
+
+
+def _cloak_frame(window, cloaked):
+    hwnd = wintypes.HWND(int(window.frame(), 0))
+    value = wintypes.BOOL(cloaked)
+    ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 13, ctypes.byref(value), ctypes.sizeof(value))  # DWMWA_CLOAK
+
+
+def map_staged_window(window, *, zoomed=False):
+    if sys.platform == "win32":
+        # Let Tk create the native frame while withdrawn, then hide it from DWM before mapping.
+        window.update_idletasks()
+        _cloak_frame(window, True)
+        if zoomed:
+            window.state("zoomed")
+        else:
+            window.deiconify()
 
 
 def _finish_paint(window):
@@ -61,8 +79,11 @@ def _finish_paint(window):
 
 def show_window(window):
     if sys.platform == "win32":
-        _finish_paint(window)
-        window.attributes("-alpha", 1)
+        def reveal():
+            _finish_paint(window)
+            if window.winfo_viewable():
+                window.attributes("-alpha", 1)
+                _cloak_frame(window, False)
 
         def hide_on_unmap(event):
             if event.widget is window:
@@ -70,10 +91,9 @@ def show_window(window):
 
         def reveal_on_map(event):
             if event.widget is window:
-                _finish_paint(window)
-                if window.winfo_viewable():
-                    window.attributes("-alpha", 1)
+                reveal()
 
+        reveal()
         # Stage the window while hidden so Windows cannot present half-painted children on restore.
         window.bind("<Unmap>", hide_on_unmap, add="+")
         window.bind("<Map>", reveal_on_map, add="+")

@@ -21,7 +21,7 @@ from shelf_icons import make_icon, set_button_icon
 from shelf_checklist import catalog_item, read_catalog_item
 from shelf_i18n import tr
 from shelf_message import error_detail, message
-from shelf_paint import keep_view_visible, stage_window
+from shelf_paint import keep_view_visible, map_staged_window, stage_window
 from shelf_progress import DownloadProgress
 from shelf_scroll import grid_scrollable
 from shelf_text import FittedLabel
@@ -342,6 +342,7 @@ class RecipeEditor(tk.Toplevel):
             self.minsize(footer_width + extra_width + 2 * side_padding, self.minsize()[1])
             tabs.configure(width=0)
         initial_geometry(self, 720, 560 if path is not None else 0, parent=parent)
+        map_staged_window(self)
         make_modal(self)
         tabs.focus_set()
 

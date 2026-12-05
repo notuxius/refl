@@ -1,5 +1,7 @@
 """Exercise the desktop buttons against an isolated catalog and cache."""
 
+import ctypes
+from ctypes import wintypes
 import gc
 import hashlib
 import io
@@ -40,6 +42,16 @@ def descendants(widget):
     for child in widget.winfo_children():
         yield child
         yield from descendants(child)
+
+
+def native_cloak_state(window):
+    frame = wintypes.HWND(int(window.frame(), 0))
+    state = wintypes.DWORD()
+    result = ctypes.windll.dwmapi.DwmGetWindowAttribute(frame, 14, ctypes.byref(state),
+                                                       ctypes.sizeof(state))  # DWMWA_CLOAKED
+    if result:
+        raise OSError(f"Could not read the Windows frame's cloak state ({result:#x})")
+    return state.value
 
 
 def download_fixture(url):
@@ -2549,11 +2561,11 @@ class DesktopTest(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "win32", "Windows restore presentation")
     def test_restore_paints_page_before_revealing_window(self):
-        from shelf_paint import show_window, stage_window
+        from shelf_paint import map_staged_window, show_window, stage_window
 
         root = self.root
         stage_window(root)
-        root.deiconify()
+        map_staged_window(root)
         show_window(root)
         widgets = (self.ui.tree, self.ui.title_label, self.ui.sidebar)
         painted = set()
@@ -3296,6 +3308,16 @@ class DesktopTest(unittest.TestCase):
         placement = self.ui.window_file
         placement.parent.mkdir(parents=True, exist_ok=True)
         update_idletasks = tk.Tk.update_idletasks
+        deiconify, state = tk.Tk.deiconify, tk.Tk.state
+
+        def observe_deiconify(root):
+            self.assertEqual(native_cloak_state(root), 1)
+            return deiconify(root)
+
+        def observe_state(root, newstate=None):
+            if newstate == "zoomed":
+                self.assertEqual(native_cloak_state(root), 1)
+            return state(root, newstate)
 
         def presentation(root):
             return root.tk.call("wm", "frame", root._w), root.geometry(), root.state()
@@ -3317,6 +3339,7 @@ class DesktopTest(unittest.TestCase):
                         self.assertEqual(mapped, {presentation(root)})
                         self.assertEqual(root.state(), mode or "normal")
                         self.assertEqual(root.attributes("-alpha"), 1)
+                        self.assertEqual(native_cloak_state(root), 0)
                         if mode == "normal":
                             self.assertEqual(root.geometry(), "870x510+81+72")
                     finally:
@@ -3324,6 +3347,7 @@ class DesktopTest(unittest.TestCase):
 
                 with (patch.object(sys, "argv", argv), patch("shelf_window.preference_path", return_value=self.appearance),
                       patch.object(ShelfWindow, "start_relf_update_checks"), patch("shelf_window.finish_relaunch"),
+                      patch.object(tk.Tk, "deiconify", observe_deiconify), patch.object(tk.Tk, "state", observe_state),
                       patch.object(tk.Tk, "update_idletasks", observe), patch.object(tk.Tk, "mainloop", check)):
                     main()
 
@@ -4220,6 +4244,7 @@ class DesktopTest(unittest.TestCase):
         def observe(window, *args):
             if args == ("-alpha", 1):
                 self.assertEqual(float(attributes(window, "-alpha")), 0)
+                self.assertEqual(native_cloak_state(window), 1)
                 self.assertEqual(window.resizable(), (0, 0))
                 catalog = window.nametowidget(window.tabs.select())
                 fields.extend(w for w in catalog.winfo_children() if isinstance(w, ttk.Entry) and w.winfo_viewable())
@@ -4237,6 +4262,7 @@ class DesktopTest(unittest.TestCase):
             self.root.update()
         editor = self.ui.editor
         self.assertEqual(revealed, [geometry(editor)])
+        self.assertEqual(native_cloak_state(editor), 0)
         self.assertIs(editor.focus_lastfor(), editor.tabs)
         editor.cancel_button.invoke()
         self.assertIsNone(self.ui.editor)
