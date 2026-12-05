@@ -38,6 +38,12 @@ CONFIG_SUFFIXES = {".ini", ".cfg", ".conf", ".config", ".toml"}
 NAMED_CONFIG_SUFFIXES = CONFIG_SUFFIXES | {".xml", ".json", ".yaml", ".yml", ".properties", ".prefs"}
 MAX_INSTALLER_VERSION_DOWNLOAD = 32 * 1024 * 1024
 _WINGET_ID_PART = r'[^.\s\\/:*?"<>|\x00-\x1f]{1,32}'
+# ShowLabelInstaller in WinGet's winget.resw resources, without the colon.
+_WINGET_INSTALLER_HEADINGS = {
+    "installer", "installationsprogramm", "instalador", "programme d'installation",
+    "programma di installazione", "インストーラー", "설치 관리자", "instaladora",
+    "установщик", "安装", "安裝程式",
+}
 _github_reset = 0
 _github_lock = Lock()
 defer_github_checks = ContextVar("defer_github_checks", default=False)
@@ -206,21 +212,37 @@ def winget_installer(package):
         raise ValueError(message("WinGet lookup failed for {package} ({code}).",
                                  package=package, code=f"0x{code:08X}"))
 
-    # WinGet localizes its labels. The version follows the package identity, and the final section contains
-    # the selected installer's URL and SHA-256 on consecutive indented lines.
-    lines = output.splitlines()
+    return _winget_release_details(package, output)
+
+
+def _winget_release_details(package, output):
+    lines = [line.rstrip() for line in output.splitlines()]
     identity = f" [{package.casefold()}]"
-    version_line = next((value for heading, value in zip(lines, lines[1:])
-                         if heading and not heading[0].isspace() and heading.rstrip().casefold().endswith(identity)), "")
-    version = re.fullmatch(r"[^:：]+[:：]\s*(\S.*)", version_line.rstrip())
+    info = next((lines[i + 1:] for i, line in enumerate(lines[:-1])
+                 if line and not line[0].isspace() and line.casefold().endswith(identity)), [])
+    version = re.fullmatch(r"[^:：]+[:：]\s*(\S.*)", info[0]) if info else None
     if version:
-        last_heading = max(i for i, line in enumerate(lines) if line and not line[0].isspace())
-        details = lines[last_heading + 1:]
-        for url_line, hash_line in zip(details, details[1:]):
-            url_match = re.fullmatch(r"  \S.* (https?://\S+)", url_line.rstrip())
-            hash_match = re.fullmatch(r"  \S.* ([0-9a-fA-F]{64})", hash_line.rstrip())
-            if url_match and hash_match:
-                return version[1], source_url(url_match[1]), sha256(hash_match[1])
+        headings = [i for i, line in enumerate(info) if line and not line[0].isspace()]
+        sections = [(start + 1, end) for start, end in zip(headings, headings[1:] + [len(info)])
+                    if info[start].endswith((":", "："))
+                    and info[start][:-1].rstrip().casefold() in _WINGET_INSTALLER_HEADINGS]
+        ambiguous = "WinGet found ambiguous installer metadata for {package}."
+        if len(sections) > 1:
+            raise ValueError(message(ambiguous, package=package))
+        if sections:
+            start, end = sections[0]
+            fields = [(i, field[1].casefold(), field[2]) for i, line in enumerate(info[start:end])
+                      if (field := re.fullmatch(r"  (\S[^:：]*)[:：]\s*(.*)", line))]
+            urls = [(i, value) for i, label, value in fields if re.search(r"\burl\b", label)]
+            hashes = [(i, value) for i, label, value in fields if re.search(r"\bsha-?256\b", label)]
+            if len(urls) > 1 or len(hashes) > 1:
+                raise ValueError(message(ambiguous, package=package))
+            if urls and hashes:
+                url_line, url = urls[0]
+                hash_line, checksum = hashes[0]
+                if (url_line + 1 == hash_line and re.fullmatch(r"https?://\S+", url)
+                        and re.fullmatch(r"[0-9a-fA-F]{64}", checksum)):
+                    return version[1], source_url(url), sha256(checksum)
     raise ValueError(message("WinGet found no installer URL with SHA-256 for {package}.", package=package))
 
 
