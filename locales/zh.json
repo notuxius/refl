@@ -272,6 +272,8 @@
   "Could not finish: {error}": "未能完成：{error}",
   "Close Relf": "关闭 Relf",
   "Close Relf? Queued work will be canceled. Work already in progress may finish in the background.": "要关闭 Relf 吗？排队中的任务将被取消。已在进行的任务可能会在后台完成。",
+  "Keep Relf open": "保持 Relf 打开",
+  "Close Relf? Downloads and queued work will be canceled. Other work may finish in the background.": "关闭 Relf？下载和排队的任务将被取消。其他任务可能会在后台完成。",
   "Saved {filename}": "已保存 {filename}",
   "Could not open recipe: {error}": "无法打开配方：{error}",
   "Item is no longer in the app list: {filename}": "项目已不在应用列表中：{filename}",

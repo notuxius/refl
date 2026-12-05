@@ -16,7 +16,7 @@ from fetch_sources import (GitHubRateLimited, RELEASE_CHANNELS, RELEASE_TYPES, R
 from fetch_store import fetch_lock
 from releaseshelf import ERRORS
 from shelf_cancel import JobCanceled, cancel_scope
-from shelf_focus import make_modal
+from shelf_focus import clear_button_focus, make_modal
 from shelf_icons import make_icon, set_button_icon
 from shelf_checklist import catalog_item, read_catalog_item
 from shelf_i18n import tr
@@ -581,6 +581,7 @@ class RecipeEditor(tk.Toplevel):
     def browse_running_exe(self):
         field = self.fields["running_exe"]
         path = Path(os.path.expandvars(field.get().strip()))
+        clear_button_focus(self)
         if selected := filedialog.askopenfilename(parent=self, title=tr(FIELD_LABELS["running_exe"]),
                                                    initialdir=path.parent if path.is_absolute() else None,
                                                    filetypes=[("EXE", "*.exe")]):

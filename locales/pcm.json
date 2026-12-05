@@ -272,6 +272,8 @@
   "Could not finish: {error}": "E no fit finish: {error}",
   "Close Relf": "Close Relf",
   "Close Relf? Queued work will be canceled. Work already in progress may finish in the background.": "You wan close Relf? Work wey still dey wait go cancel. Work wey don start fit finish for background.",
+  "Keep Relf open": "Leave Relf open",
+  "Close Relf? Downloads and queued work will be canceled. Other work may finish in the background.": "Close Relf? Downloads and work wey dey queue go cancel. Other work fit finish for background.",
   "Saved {filename}": "Relf don save {filename}",
   "Could not open recipe: {error}": "Relf no fit open di recipe: {error}",
   "Item is no longer in the app list: {filename}": "Di item no dey di app list again: {filename}",

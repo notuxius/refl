@@ -8,6 +8,7 @@ import os
 import shutil
 import stat
 from pathlib import Path
+from queue import Queue
 import subprocess
 import sys
 import tempfile
@@ -26,7 +27,8 @@ from releaseshelf import (GITHUB_PAUSED, app_folder_preference_path, default_des
 from shelf_categories import MOVE, RENAME, CategoryDialog, change_category
 from shelf_delete import DELETE, FOLDER, delete_item, deletion_plan
 from shelf_checkboxes import header_image
-from shelf_window import RESULT_STATUSES, SUMMARY_STATUSES, WORKING, ShelfWindow, deletion_dialog
+from shelf_window import RESULT_STATUSES, SUMMARY_STATUSES, WORKING, ShelfWindow, deletion_dialog, main
+from shelf_icons import set_button_icon
 from shelf_i18n import LANGUAGES, catalog, tr
 from shelf_options import read_language
 from shelf_theme import DARK, LIGHT, PALETTES, combobox, read_appearance
@@ -1042,6 +1044,8 @@ class DesktopTest(unittest.TestCase):
             with patch("shelf_options.filedialog.askdirectory", return_value="") as picker:
                 options.browse_button.event_generate("<space>")
                 self.assertEqual(picker.call_args.kwargs["initialdir"], str(self.dest))
+            self.root.update()
+            self.assertIs(options.focus_get(), options)
             self.assertFalse(setting.exists())
 
             with patch("shelf_options.filedialog.askdirectory", return_value=str(next_folder)), \
@@ -1186,10 +1190,10 @@ class DesktopTest(unittest.TestCase):
         user.GetActiveWindow.restype = wintypes.HWND
         self.root.deiconify()
         self.root.update()
-        self.root.focus_force()
+        self.ui.options_button.focus_force()
         parent = wintypes.HWND(int(self.root.frame(), 0))
         self.assertTrue(user.IsWindowEnabled(parent))
-        self.ui.open_options()
+        self.ui.options_button.event_generate("<space>")
         self.root.update()
         dialog = self.ui.options
         frame = int(dialog.frame(), 0)
@@ -1208,15 +1212,25 @@ class DesktopTest(unittest.TestCase):
         self.assertIs(self.root.grab_current(), dialog)
 
         dialog.close_button.invoke()
+        self.root.update()
         self.assertTrue(user.IsWindowEnabled(parent))
         self.assertIsNone(self.root.grab_current())
+        self.assertIs(self.root.focus_get(), self.root)
         self.ui.add_button.event_generate("<ButtonPress-1>", x=5, y=5)
         self.ui.add_button.event_generate("<ButtonRelease-1>", x=5, y=5)
         self.root.update()
         self.assertIsNotNone(self.ui.editor)
         self.assertFalse(user.IsWindowEnabled(parent))
         self.ui.editor.destroy()
+        self.root.update()
         self.assertTrue(user.IsWindowEnabled(parent))
+        self.assertIs(self.root.focus_get(), self.root)
+        self.ui.tree.focus_set()
+        self.ui.options_button.invoke()
+        self.root.update()
+        self.ui.options.close_button.invoke()
+        self.root.update()
+        self.assertIs(self.root.focus_get(), self.ui.tree)
 
     def test_keyboard_language_picker_previews_cancels_and_commits(self):
         self.root.deiconify()
@@ -1263,6 +1277,7 @@ class DesktopTest(unittest.TestCase):
         self.assertTrue(trigger.instate(["!selected"]))
         self.assertEqual(self.ui.language, "en")
         self.assertIs(self.root.grab_current(), options)
+        self.assertIs(options.focus_get(), options)
         with patch("shelf_menu.work_area", return_value=(0, 0, x + 1000, y + trigger.winfo_height())):
             trigger.invoke()
         self.root.update()
@@ -1277,6 +1292,7 @@ class DesktopTest(unittest.TestCase):
         self.assertEqual(trigger.cget("text"), "Deutsch")
         self.assertEqual(read_language(self.ui.language_file), "de")
         self.assertIs(self.root.grab_current(), options)
+        self.assertIs(options.focus_get(), options)
         options.close_button.invoke()
         self.assertIsNone(self.root.grab_current())
 
@@ -1904,7 +1920,9 @@ class DesktopTest(unittest.TestCase):
         self.root.update()
         self.assertFalse(menu.winfo_viewable())
         self.assertTrue(trigger.instate(["!selected"]))
-        self.assertIs(self.root.focus_get(), trigger)
+        self.assertIs(self.root.focus_get(), self.root)
+        trigger.focus_set()
+        self.root.update()
         self.press_key("Down", first)
         self.press_key("Tab", self.ui.tree)
         self.press_key("Shift-Tab", trigger)
@@ -1976,7 +1994,8 @@ class DesktopTest(unittest.TestCase):
         self.assertTrue(item.instate(["focus", "user1"]))
         item.event_generate("<Escape>")
         self.root.update()
-        self.assertTrue(trigger.instate(["focus", "user1"]))
+        self.assertIs(options.focus_get(), options)
+        self.assertTrue(trigger.instate(["!focus", "!user1"]))
         trigger.event_generate("<Button-1>", x=5, y=5)
         self.root.update()
         self.assertTrue(trigger.instate(["focus", "!user1"]))
@@ -3271,6 +3290,43 @@ class DesktopTest(unittest.TestCase):
             change_category(self.ui.catalog, members, "", "Tools", rename=True)
         self.assertEqual(originals, {path: path.read_bytes() for path in paths})
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows startup presentation")
+    def test_startup_maps_only_at_final_window_placement(self):
+        argv = ["Relf", "--recipes", str(self.ui.catalog), "--dest", str(self.dest)]
+        placement = self.ui.window_file
+        placement.parent.mkdir(parents=True, exist_ok=True)
+        update_idletasks = tk.Tk.update_idletasks
+
+        def presentation(root):
+            return root.tk.call("wm", "frame", root._w), root.geometry(), root.state()
+
+        for mode in (None, "normal", "zoomed"):
+            with self.subTest(mode=mode):
+                if mode is not None:
+                    placement.write_text(f"{mode} 81 72 870 510\n", encoding="utf-8")
+                mapped = set()
+
+                def observe(root):
+                    update_idletasks(root)
+                    if root.winfo_viewable():
+                        mapped.add(presentation(root))
+
+                def check(root):
+                    try:
+                        root.update()
+                        self.assertEqual(mapped, {presentation(root)})
+                        self.assertEqual(root.state(), mode or "normal")
+                        self.assertEqual(root.attributes("-alpha"), 1)
+                        if mode == "normal":
+                            self.assertEqual(root.geometry(), "870x510+81+72")
+                    finally:
+                        root.destroy()
+
+                with (patch.object(sys, "argv", argv), patch("shelf_window.preference_path", return_value=self.appearance),
+                      patch.object(ShelfWindow, "start_relf_update_checks"), patch("shelf_window.finish_relaunch"),
+                      patch.object(tk.Tk, "update_idletasks", observe), patch.object(tk.Tk, "mainloop", check)):
+                    main()
+
     def test_main_window_restores_size_and_position_on_reopen(self):
         def reopen():
             window = tk.Toplevel(self.root)
@@ -3305,7 +3361,7 @@ class DesktopTest(unittest.TestCase):
         key = self.keys[0]
         app = self.dest.parent / "Tray app.exe"
         waiting = GatedPage()
-        answers = iter(("No", "Yes"))
+        answers = iter(("Keep Relf open", "Close Relf"))
 
         def close_app(path, *, force):
             self.assertEqual(path, app)
@@ -3317,11 +3373,13 @@ class DesktopTest(unittest.TestCase):
             self.assertEqual(dialog.title(), "Close Relf")
             self.assertIs(dialog.grab_current(), dialog)
             buttons = {widget.cget("text"): widget for widget in descendants(dialog) if isinstance(widget, ttk.Button)}
-            self.assertIs(dialog.focus_lastfor(), buttons["No"])
+            self.assertIs(dialog.focus_lastfor(), buttons["Keep Relf open"])
+            set_icon.assert_any_call(buttons["Close Relf"], "checkmark", ui.palette.on_accent, ui.palette.muted)
             buttons[next(answers)].invoke()
 
         with (patch("shelf_window.close_running_app", side_effect=close_app) as close_app,
               patch("shelf_window.confirm_force_close") as force,
+              patch("shelf_window.set_button_icon", wraps=set_button_icon) as set_icon,
               patch.object(window, "wait_window", side_effect=respond) as prompt):
             ui.close_apps({app: [key]})
             try:
@@ -3376,6 +3434,205 @@ class DesktopTest(unittest.TestCase):
             reopened.start("fetch", key=beta)
             self.wait_for(lambda: not reopened.busy)
         self.assertEqual((self.dest / "beta" / "current" / "beta.bin").read_bytes(), b"fixture")
+
+    def test_close_prompt_follows_the_download_outcome(self):
+        key = self.keys[0]
+        for outcome in ("success", "failure", "escape"):
+            with self.subTest(outcome=outcome):
+                window = tk.Toplevel(self.root)
+                dest = self.dest / outcome
+                ui = ShelfWindow(window, self.ui.catalog, dest, dest / "targets.json", appearance_file=self.appearance)
+                response = GatedDownload(fail=outcome == "failure")
+                wait_window = window.wait_window
+
+                def respond(dialog):
+                    timed_out = False
+
+                    def dismiss_on_timeout():
+                        nonlocal timed_out
+                        timed_out = True
+                        dialog.destroy()
+
+                    timeout = window.after(5000, dismiss_on_timeout)
+                    try:
+                        if outcome == "escape":
+                            focused = dialog.focus_lastfor()
+                            focused.focus_force()
+                            focused.event_generate("<Escape>", when="tail")
+                        else:
+                            response.resume.set()
+                        wait_window(dialog)
+                        response.resume.set()
+                        self.assertFalse(timed_out, "Close prompt did not dismiss")
+                    finally:
+                        window.after_cancel(timeout)
+
+                with (patch("fetch_sources.read_page", return_value="1"),
+                      patch("fetch_sources.open_url", return_value=response),
+                      patch.object(window, "wait_window", side_effect=respond) as prompt):
+                    ui.start("fetch", key=key)
+                    try:
+                        self.wait_for(response.waiting.is_set)
+                        ui.close()
+                        prompt.assert_called_once()
+                        if outcome == "success":
+                            self.assertFalse(window.winfo_exists())
+                        else:
+                            self.wait_for(lambda: not ui.busy)
+                            self.assertTrue(window.winfo_viewable())
+                            self.assertIsNone(window.grab_current())
+                            if outcome == "failure":
+                                self.assertIn("Interrupted download", ui.status.get())
+                                self.assertEqual(ui.results[key].status, "Error")
+                    finally:
+                        response.resume.set()
+                        if window.winfo_exists():
+                            self.wait_for(lambda: not ui.busy)
+                            window.destroy()
+
+    def test_close_prompt_waits_for_the_remaining_install(self):
+        window = tk.Toplevel(self.root)
+        ui = ShelfWindow(window, self.ui.catalog, self.dest, self.ui.targets, appearance_file=self.appearance)
+        alpha, beta = self.keys
+        response = GatedDownload()
+        installed = Queue()
+
+        def respond(dialog):
+            response.resume.set()
+            self.wait_for(lambda: not ui.busy)
+            self.assertTrue(dialog.winfo_viewable())
+            installed.put(None)
+            ui.finish_install(beta, installed)
+            self.assertFalse(dialog.winfo_exists())
+
+        with (patch("fetch_sources.read_page", return_value="1"),
+              patch("fetch_sources.open_url", return_value=response),
+              patch.object(window, "wait_window", side_effect=respond)):
+            ui.installing.add(beta)
+            ui.start("fetch", key=alpha)
+            try:
+                self.wait_for(response.waiting.is_set)
+                ui.close()
+                self.assertFalse(window.winfo_exists())
+            finally:
+                response.resume.set()
+
+    def test_update_all_keeps_close_prompt_open_after_an_item_fails(self):
+        window = tk.Toplevel(self.root)
+        ui = ShelfWindow(window, self.ui.catalog, self.dest, self.ui.targets, appearance_file=self.appearance)
+        alpha, _ = self.keys
+        failed_item, remaining_item = GatedPage(), GatedPage()
+
+        def prepare(job, *_args, **_kwargs):
+            if job.id == "alpha":
+                failed_item()
+                return Result("Source error", detail="Publisher unavailable")
+            remaining_item()
+            return Result("Latest")
+
+        def respond(dialog):
+            failed_item.resume.set()
+            self.wait_for(lambda: ui.results[alpha].status == "Source error")
+            self.assertTrue(ui.busy)
+            self.assertTrue(dialog.winfo_exists())
+            self.assertTrue(dialog.winfo_viewable())
+            self.assertIs(window.grab_current(), dialog)
+            remaining_item.resume.set()
+            self.wait_for(lambda: not dialog.winfo_exists())
+
+        with (patch("shelf_window.prepare_fetch", side_effect=prepare),
+              patch.object(window, "wait_window", side_effect=respond) as prompt):
+            ui.all_buttons["fetch"].invoke()
+            try:
+                self.wait_for(lambda: failed_item.entered.is_set() and remaining_item.entered.is_set())
+                ui.close()
+                prompt.assert_called_once()
+                self.assertTrue(window.winfo_viewable())
+                self.assertFalse(ui.busy)
+                self.assertIn("Publisher unavailable", ui.status.get())
+            finally:
+                failed_item.resume.set()
+                remaining_item.resume.set()
+                self.wait_for(lambda: not ui.busy)
+                window.destroy()
+
+    def test_close_prompt_keeps_focus_when_an_install_needs_a_launcher(self):
+        window = tk.Toplevel(self.root)
+        ui = ShelfWindow(window, self.ui.catalog, self.dest, self.ui.targets, appearance_file=self.appearance)
+        key = self.keys[0]
+        installing = GatedPage()
+        choices = ("Primary.exe", "Secondary.exe")
+
+        def install(_job, _path, _dest, choose):
+            installing()
+            return choose(choices)
+
+        def respond(dialog):
+            installing.resume.set()
+            self.wait_for(lambda: answer.call_count >= 2)
+            self.assertIs(window.grab_current(), dialog)
+            choose_launcher.assert_not_called()
+            keep_open = next(button for button in descendants(dialog)
+                             if isinstance(button, ttk.Button) and button.cget("text") == "Keep Relf open")
+            keep_open.invoke()
+
+        with (patch("shelf_window.install_portable_item", side_effect=install),
+              patch.object(ui, "answer_launcher_prompt", wraps=ui.answer_launcher_prompt) as answer,
+              patch.object(ui, "choose_portable_launcher", return_value=choices[0]) as choose_launcher,
+              patch.object(window, "wait_window", side_effect=respond)):
+            ui.install_portable_app(key, self.dest / "app.zip")
+            try:
+                self.wait_for(installing.entered.is_set)
+                ui.close()
+                self.wait_for(lambda: not ui.busy)
+                self.assertTrue(window.winfo_viewable())
+                choose_launcher.assert_called_once_with(choices)
+            finally:
+                installing.resume.set()
+                self.wait_for(lambda: not ui.busy)
+                window.destroy()
+
+    def test_close_prompt_follows_a_manual_self_update_check(self):
+        for outcome in ("up to date", "failure"):
+            with self.subTest(outcome=outcome):
+                window = tk.Toplevel(self.root)
+                ui = ShelfWindow(window, self.ui.catalog, self.dest, self.ui.targets, appearance_file=self.appearance)
+                gate = GatedPage()
+                wait_window = window.wait_window
+
+                def check():
+                    gate()
+                    if outcome == "failure":
+                        raise OSError("Update check failed")
+                    return __version__, None
+
+                def respond(dialog):
+                    gate.resume.set()
+                    timeout = window.after(5000, dialog.destroy)
+                    try:
+                        wait_window(dialog)
+                    finally:
+                        window.after_cancel(timeout)
+
+                with (patch("shelf_window.relf_executable", return_value=self.dest.parent / "Relf.exe"),
+                      patch("shelf_window.check_for_update", side_effect=check),
+                      patch.object(window, "wait_window", side_effect=respond) as prompt):
+                    ui.check_relf_updates()
+                    try:
+                        self.wait_for(gate.entered.is_set)
+                        ui.close()
+                        prompt.assert_called_once()
+                        if outcome == "failure":
+                            self.assertTrue(window.winfo_viewable())
+                            self.assertIsNotNone(ui.relf_dialog)
+                            self.assertIn("Update check failed", ui.relf_dialog.detail.cget("text"))
+                        else:
+                            self.assertFalse(window.winfo_exists())
+                    finally:
+                        gate.resume.set()
+                        if window.winfo_exists():
+                            self.wait_for(lambda: not ui.relf_checking)
+                            window.destroy()
 
     def test_running_checklist_can_close_relf_and_preserves_the_completed_step(self):
         path = self.ui.catalog / "setup.json"

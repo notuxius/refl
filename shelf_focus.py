@@ -3,6 +3,12 @@
 import sys
 
 
+def clear_button_focus(window):
+    focused = window.tk.call("focus", "-lastfor", window)
+    if window.tk.call("winfo", "class", focused) in ("Button", "TButton"):
+        window.focus_set()
+
+
 def make_modal(dialog):
     owner = dialog.master
     previous_grab = dialog.tk.call("grab", "current", dialog)
@@ -15,8 +21,10 @@ def make_modal(dialog):
     def restore_owner(event):
         if event.widget is not dialog:
             return
-        if disable_owner and owner.winfo_exists():
-            owner.attributes("-disabled", False)
+        if owner.winfo_exists():
+            if disable_owner:
+                owner.attributes("-disabled", False)
+            clear_button_focus(owner)
         if previous_grab and dialog.tk.getboolean(dialog.tk.call("winfo", "exists", previous_grab)):
             dialog.tk.call("grab", "set", previous_grab)
 

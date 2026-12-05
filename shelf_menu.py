@@ -159,8 +159,11 @@ class AppMenu(tk.Toplevel):
             self.previous_grab = None
             self.withdraw()
             if restore_focus:
-                self.master.focus_set()
+                self.restore_parent_focus()
         return "break"
+
+    def restore_parent_focus(self):
+        self.master.focus_set()
 
 
 class DropdownMenu(AppMenu):
@@ -185,6 +188,9 @@ class DropdownMenu(AppMenu):
             return self.dismiss()
         if self.master.instate(["!disabled"]):
             self.update_idletasks()
+            window = self.master.winfo_toplevel()
+            if window.focus_lastfor() is self.master:
+                window.focus_set()
             self.show_attached(work_area(self.master), keyboard=event is not None)
         return "break"
 
@@ -208,3 +214,7 @@ class DropdownMenu(AppMenu):
         self.master.state(["!selected"])
         self.sync_arrow()
         return super().dismiss(event, restore_focus=restore_focus)
+
+    def restore_parent_focus(self):
+        window = self.master.winfo_toplevel()
+        window.focus_lastfor().focus_set()

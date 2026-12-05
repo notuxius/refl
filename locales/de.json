@@ -272,6 +272,8 @@
   "Could not finish: {error}": "Vorgang konnte nicht abgeschlossen werden: {error}",
   "Close Relf": "Relf schließen",
   "Close Relf? Queued work will be canceled. Work already in progress may finish in the background.": "Relf schließen? Aufgaben in der Warteschlange werden abgebrochen. Laufende Vorgänge können im Hintergrund abgeschlossen werden.",
+  "Keep Relf open": "Relf geöffnet lassen",
+  "Close Relf? Downloads and queued work will be canceled. Other work may finish in the background.": "Relf schließen? Downloads und Aufgaben in der Warteschlange werden abgebrochen. Andere Aufgaben werden möglicherweise im Hintergrund abgeschlossen.",
   "Saved {filename}": "{filename} gespeichert",
   "Could not open recipe: {error}": "Rezept konnte nicht geöffnet werden: {error}",
   "Item is no longer in the app list: {filename}": "Der Eintrag ist nicht mehr in der App-Liste: {filename}",

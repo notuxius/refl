@@ -97,7 +97,8 @@ def confirm_force_close(parent, palette, name):
     return confirmation_dialog(parent, palette, detail)
 
 
-def confirmation_dialog(parent, palette, detail, *, title="Close", names=()):
+def confirmation_dialog(parent, palette, detail, *, title="Close", names=(), buttons=("No", "Yes"), on_ready=None,
+                        accept_icon="check"):
     dialog = tk.Toplevel(parent, background=palette.canvas)
     stage_window(dialog)
     dialog.transient(parent)
@@ -119,26 +120,30 @@ def confirmation_dialog(parent, palette, detail, *, title="Close", names=()):
     actions.pack(anchor="e", pady=(12, 0))
     confirmed = False
 
-    def accept():
+    def resolve(answer=False):
         nonlocal confirmed
-        confirmed = True
+        confirmed = answer
         dialog.destroy()
 
-    no = ttk.Button(actions, text=tr("No"), compound="left", width=8, command=dialog.destroy)
+    width = 8 if buttons == ("No", "Yes") else 0
+    no = ttk.Button(actions, text=tr(buttons[0]), compound="left", width=width, command=resolve)
     no.pack(side="left")
-    yes = ttk.Button(actions, text=tr("Yes"), compound="left", width=8, style="Primary.TButton", command=accept)
+    yes = ttk.Button(actions, text=tr(buttons[1]), compound="left", width=width, style="Primary.TButton",
+                     command=lambda: resolve(True))
     yes.pack(side="left", padx=(BUTTON_GAP, 0))
     dialog.action_images = (set_button_icon(no, "cancel", palette.text, palette.muted),
-                            set_button_icon(yes, "check", palette.on_accent, palette.muted))
+                            set_button_icon(yes, accept_icon, palette.on_accent, palette.muted))
     no.bind("<Return>", lambda _: no.invoke())
     yes.bind("<Return>", lambda _: yes.invoke())
-    dialog.bind("<Escape>", lambda _: dialog.destroy())
+    dialog.bind("<Escape>", lambda _: resolve())
     initial_geometry(dialog, 0, 0, parent=parent)
     make_modal(dialog)
     no.focus_set()
     show_window(dialog)
     # Revealing the dialog can replace its native window frame.
     style_titlebar(dialog, palette.is_dark, palette=palette)
+    if on_ready is not None:
+        on_ready(resolve)
     parent.wait_window(dialog)
     return confirmed
 
@@ -409,7 +414,9 @@ class ShelfWindow:
         self.jobs, self.results = {}, {}
         self.checked_items = set()
         self.busy = False
-        self.confirming_exit = self.exiting = False
+        self.exit_confirmation = None
+        self.exit_confirmation_issue = None
+        self.exiting = False
         self.requested_action = self.bulk_action = None
         self.install_key = None
         self.installing = set()
@@ -530,8 +537,8 @@ class ShelfWindow:
         self.reload()
         self.update_search_hint()
         self.restore_sidebar()
-        initial_geometry(root, 1120, 680)
-        root.minsize(min(760, root.winfo_width()), min(430, root.winfo_height()))
+        width, height = initial_geometry(root, 1120, 680)
+        root.minsize(min(760, width), min(430, height))
         self.window_file = self.appearance_file.with_name("window-placement.txt")
         self.normal_window_bounds = None
         self.window_maximized = False
@@ -1504,7 +1511,7 @@ class ShelfWindow:
             self.root.after_cancel(self.relf_refresh_timer)
             self.relf_refresh_timer = None
 
-    def finish_relf_checking(self):
+    def finish_relf_checking(self, *, issue=None):
         self.finish_relf_refresh()
         self.relf_checking = self.relf_check_manual = False
         delay = RELF_UPDATE_RETRY_MS if self.relf_announced_version is not None else RELF_UPDATE_CHECK_MS
@@ -1512,12 +1519,17 @@ class ShelfWindow:
         if self.relf_pending is not None:
             self.relf_update_button.grid()
         self.controls()
+        self.finish_close_confirmation(issue=issue)
 
-    def finish_relf_check_with_dialog(self, *, detail="", ready=False):
+    def finish_relf_check_with_dialog(self, *, detail="", ready=False, issue=None):
+        if self.exit_confirmation is not None and not self.operation_in_progress():
+            self.finish_relf_checking(issue=issue)
+            if issue is None:
+                return
         if self.root.tk.call("grab", "current", self.root):
             self.finish_relf_refresh()
             self.relf_update_timer = self.root.after(
-                100, lambda: self.finish_relf_check_with_dialog(detail=detail, ready=ready))
+                100, lambda: self.finish_relf_check_with_dialog(detail=detail, ready=ready, issue=issue))
             return
         self.relf_update_timer = None
         if not self.exiting and not self.busy:
@@ -1554,10 +1566,11 @@ class ShelfWindow:
                     and (announced is None or not is_newer_version(announced, cached_update.version))):
                 self.stage_relf_release(executable, cached_update)
                 return
-            if self.relf_check_manual and not self.busy:
+            issue = warning if self.relf_check_manual else None
+            if issue is not None and not self.busy:
                 self.set_status(warning.template, **warning.params)
-                return self.finish_relf_check_with_dialog(ready=self.relf_pending is not None)
-            self.finish_relf_checking()
+                return self.finish_relf_check_with_dialog(ready=self.relf_pending is not None, issue=issue)
+            self.finish_relf_checking(issue=issue)
             return
         version, update = latest
         # GitHub can briefly return the previous release after a signed announcement.
@@ -1642,8 +1655,8 @@ class ShelfWindow:
             else:
                 self.set_status("")
         if review:
-            return self.finish_relf_check_with_dialog(detail=detail, ready=stage is not None)
-        self.finish_relf_checking()
+            return self.finish_relf_check_with_dialog(detail=detail, ready=stage is not None, issue=detail or None)
+        self.finish_relf_checking(issue=detail or None)
 
     def install_relf_update(self):
         if self.busy or self.relf_checking or self.relf_pending is None or self.relf_dialog is None:
@@ -1662,20 +1675,19 @@ class ShelfWindow:
         self.run_relf_update_task(lambda: install_update(executable, update, stage), self.finish_relf_install)
 
     def finish_relf_install(self, helper, error):
-        if self.confirming_exit:
-            self.relf_update_timer = self.root.after(50, self.finish_relf_install, helper, error)
-            return
         self.relf_update_timer = None
         self.busy = False
         if error is None:
             self.relf_pending = None  # The Windows helper now owns the staged update.
             self.relf_update_helper = helper
+            self.finish_close_confirmation()
             self.exit_window()
         else:
             self.set_status("Could not update Relf: {error}", error=error_detail(error))
             if not (self.relf_pending[1] / EXE_NAME).is_file():
                 self.clear_relf_update()
             self.controls()
+            self.finish_close_confirmation(issue=self.status_message)
 
     def on_map(self, event):
         if event.widget is self.root and self.palette is not None:
@@ -2284,18 +2296,18 @@ class ShelfWindow:
                     outcomes.append((path, keys, closed, error, deferred))
                 events.put(("finished", outcomes))
             except ERRORS as exc:
-                events.put(("status", error_detail(exc)))
+                events.put(("failed", error_detail(exc)))
 
-        def poll():
-            if self.confirming_exit:
-                self.root.after(50, poll)
-                return
+        def poll(pending=None):
             try:
-                event, value, *args = events.get_nowait()
+                event, value, *args = events.get_nowait() if pending is None else pending
             except Empty:
                 self.root.after(50, poll)
                 return
             if event in ("confirm", "force"):
+                if self.exit_confirmation is not None:
+                    self.root.after(50, poll, (event, value, *args))
+                    return
                 (decision,) = args
                 confirmed = False
                 try:
@@ -2314,11 +2326,13 @@ class ShelfWindow:
                     self.root.after(50, poll)
                 return
             self.busy = False
-            if event == "status":
-                self.set_status("{status}", status=value)
+            if event == "finished":
+                needs_attention = finished(value)
             else:
-                finished(value)
+                self.set_status("{status}", status=value)
+                needs_attention = event == "failed"
             self.controls()
+            self.finish_close_confirmation(issue=self.status_message if needs_attention else None)
 
         def app_name(keys):
             return " / ".join(dict.fromkeys(self.name(key) for key in keys))
@@ -2352,6 +2366,7 @@ class ShelfWindow:
                     self.set_status("Closed {name}.", name=name)
                 else:
                     self.set_status("{error}", error=error or message("{name} is still running.", name=name))
+            return bool(remaining)
 
         self.busy = True
         self.download_progress.update_progress(None, None)
@@ -2400,14 +2415,17 @@ class ShelfWindow:
                         return
                 os.startfile(path, cwd=path.parent)
                 self.set_status("Started {name}", name=path.name, transient=True)
+                return
             elif fetch_missing and isinstance(job, Recipe) and not updates_disabled(job):
                 self.start("fetch", key=key, install=True)
+                return
             elif path:
                 self.set_status("Missing file: {path}", path=path)
             else:
                 self.set_status("This item has no Windows installer to run.")
         except ERRORS as exc:
             self.set_status("{error}", error=error_detail(exc))
+        return False
 
     def choose_portable_launcher(self, choices):
         dialog = tk.Toplevel(self.root)
@@ -2447,6 +2465,17 @@ class ShelfWindow:
         self.root.wait_window(dialog)
         return selected
 
+    def answer_launcher_prompt(self, choices, response):
+        if self.exit_confirmation is not None:
+            self.root.after(50, self.answer_launcher_prompt, choices, response)
+            return
+        selected = None
+        try:
+            if not self.exiting:
+                selected = self.choose_portable_launcher(choices)
+        finally:
+            response.put(selected)
+
     def install_portable_app(self, key, path):
         job, name = self.jobs[key], self.name(key)
         events, response = Queue(), Queue()
@@ -2464,21 +2493,15 @@ class ShelfWindow:
                 events.put((None, installed, None))
 
         def poll():
-            if self.confirming_exit:
-                self.root.after(50, poll)
-                return
             try:
                 choices, installed, error = events.get_nowait()
             except Empty:
                 self.root.after(50, poll)
                 return
             if choices:
-                selected = None
                 try:
-                    if not self.exiting:
-                        selected = self.choose_portable_launcher(choices)
+                    self.answer_launcher_prompt(choices, response)
                 finally:
-                    response.put(selected)
                     self.root.after(50, poll)
                 return
             self.busy = False
@@ -2489,6 +2512,7 @@ class ShelfWindow:
                 self.set_status("Installed {name}.", name=name)
             else:
                 self.set_status("Canceled")
+            self.finish_close_confirmation(issue=self.status_message if error is not None else None)
 
         self.busy = True
         self.controls()
@@ -2509,6 +2533,7 @@ class ShelfWindow:
             self.set_status("{label} finished  ·  {finished} of {total} processed",
                             label=message("Install"), finished=1, total=1)
         self.controls()
+        self.finish_close_confirmation(issue=self.status_message if error is not None else None)
 
     def configured_target(self, job):
         return target_for_job(job, load_targets(self.targets, self.dest), self.dest, self.app_root, self.targets)
@@ -2575,7 +2600,8 @@ class ShelfWindow:
                     on_action = lambda action: self.start(action, key=key)
             if isinstance(self.jobs.get(str(path)), Checklist):
                 self.editor = ChecklistWindow(self.root, self.catalog, path, self.palette, self.recipe_saved,
-                                              self.checklist_history, self.checklist_result_changed, self.close)
+                                              self.checklist_history, self.checklist_result_changed, self.close,
+                                              self.finish_close_confirmation)
             else:
                 self.editor = RecipeEditor(self.root, self.catalog, path, self.palette, self.recipe_saved,
                                            on_action=on_action, categories=self.category_choices(),
@@ -3028,9 +3054,6 @@ class ShelfWindow:
         self.root.after(50, self.poll, action, label)
 
     def poll(self, action, label):
-        if self.confirming_exit:
-            self.root.after(50, self.poll, action, label)
-            return
         view_changed = False
         status_changed = False
         while True:
@@ -3108,6 +3131,10 @@ class ShelfWindow:
                     self.results[key] = result
                     self.finished += 1
                     self.batch_outcomes["Error" if result.status == "Source error" else result.display_status] += 1
+                    if result.status in ("Error", "Source error", "Repair needed") or result.manual_install:
+                        detail = message("{name} · {error}", name=self.name(key),
+                                         error=result.detail or message(result.display_status))
+                        self.finish_close_confirmation(issue=message("Could not finish: {error}", error=detail))
                     if action in ("fetch", "resume") and result.status in ("Updated", "Cached", "Pending"):
                         self.invalidate_app_icon(key)
                         if self.show_app_icons.get():
@@ -3115,13 +3142,7 @@ class ShelfWindow:
                 self.paint(key)
                 view_changed = True
             elif event == "choose_launcher":
-                choices, response = data
-                selected = None
-                try:
-                    if not self.exiting:
-                        selected = self.choose_portable_launcher(choices)
-                finally:
-                    response.put(selected)
+                self.answer_launcher_prompt(*data)
             elif event == "failed":
                 self.failure = data[0]
                 if self.editor is not None:
@@ -3142,14 +3163,16 @@ class ShelfWindow:
                     self.paint(key)
                 self.refresh_view(select_first=False)
                 self.schedule_pending_updates()
+                needs_attention = bool(self.failure or self.batch_outcomes["Error"] or self.batch_outcomes["Repair needed"])
                 if self.failure:
                     self.set_status("Could not finish: {error}", error=self.failure)
                 elif not self.canceled and install_key is not None:
                     result = self.results[install_key]
                     if result.status in ("Updated", "Cached", "Latest"):
-                        self.open_installer(install_key)
+                        needs_attention = self.open_installer(install_key) is False
                     else:
                         self.set_status("Could not finish: {error}", error=result.detail or message(result.status))
+                        needs_attention = True
                 else:
                     template = ("{label}  ·  {finished} of {total} processed, {canceled} canceled" if self.canceled
                                 else "{label} finished  ·  {finished} of {total} processed")
@@ -3160,23 +3183,48 @@ class ShelfWindow:
                             summary = message("{summary}  ·  {status}: {count}", summary=summary,
                                               status=message(status), count=count)
                     self.set_status(summary.template, **summary.params)
+                self.finish_close_confirmation(issue=self.status_message if needs_attention else None)
                 return
 
     def operation_in_progress(self):
         return self.busy or self.installing or (isinstance(self.editor, ChecklistWindow) and self.editor.running)
 
+    def close_interrupts_work(self):
+        return self.operation_in_progress() or self.relf_staging is not None or self.relf_check_manual
+
+    def finish_close_confirmation(self, *, issue=None):
+        if self.exit_confirmation is None:
+            return False
+        if self.exit_confirmation_issue is None and issue is not None:
+            self.exit_confirmation_issue = issue
+        if not self.close_interrupts_work():
+            issue = self.exit_confirmation_issue
+            if issue is not None:
+                self.set_status(issue.template, **issue.params)
+            resolve, self.exit_confirmation = self.exit_confirmation, None
+            resolve(issue is None)
+        return True
+
     def close(self, parent=None):
-        if self.exiting or self.confirming_exit:
+        if self.exiting or self.exit_confirmation is not None:
             return
-        if not (self.operation_in_progress() or self.relf_staging is not None or self.relf_check_manual):
+        if not self.close_interrupts_work():
             self.exit_window()
             return
-        detail = "Close Relf? Queued work will be canceled. Work already in progress may finish in the background."
-        self.confirming_exit = True
+        detail = ("Close Relf? Downloads and queued work will be canceled. Other work may finish in the background."
+                  if self.transfers or self.relf_staging is not None else
+                  "Close Relf? Queued work will be canceled. Work already in progress may finish in the background.")
+
+        def remember(resolve):
+            self.exit_confirmation = resolve
+
         try:
-            confirmed = confirmation_dialog(parent or self.root, self.palette, tr(detail), title="Close Relf")
+            confirmed = confirmation_dialog(parent or self.root, self.palette, tr(detail), title="Close Relf",
+                                            buttons=("Keep Relf open", "Close Relf"), on_ready=remember,
+                                            accept_icon="checkmark")
         finally:
-            self.confirming_exit = False
+            self.exit_confirmation = None
+            self.exit_confirmation_issue = None
         if confirmed:
             self.exit_window()
 
@@ -3223,9 +3271,14 @@ def main():
     if sys.platform == "win32":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Relf.Desktop")
     root = tk.Tk()
+    if sys.platform == "win32":
+        # Layout can run Tk idle tasks before the saved window placement is applied.
+        root.withdraw()
     stage_window(root)
     window = ShelfWindow(root, args.recipes.resolve(), dest, args.targets or dest / "targets.json",
                          app_folder=app_folder, previous_versions=previous_versions)
+    if root.state() == "withdrawn":
+        root.deiconify()
     show_window(root)
     try:
         if failure := finish_relaunch():

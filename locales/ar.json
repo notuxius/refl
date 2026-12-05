@@ -272,6 +272,8 @@
   "Could not finish: {error}": "تعذّر إكمال العملية: {error}",
   "Close Relf": "إغلاق Relf",
   "Close Relf? Queued work will be canceled. Work already in progress may finish in the background.": "هل تريد إغلاق Relf؟ ستُلغى المهام في قائمة الانتظار، وقد يكتمل العمل الجاري في الخلفية.",
+  "Keep Relf open": "إبقاء Relf مفتوحًا",
+  "Close Relf? Downloads and queued work will be canceled. Other work may finish in the background.": "هل تريد إغلاق Relf؟ ستُلغى التنزيلات والمهام في قائمة الانتظار. قد تكتمل المهام الأخرى في الخلفية.",
   "Saved {filename}": "تم حفظ {filename}",
   "Could not open recipe: {error}": "تعذّر فتح الوصفة: {error}",
   "Item is no longer in the app list: {filename}": "لم يعد العنصر في قائمة التطبيقات: {filename}",

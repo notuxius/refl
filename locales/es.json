@@ -272,6 +272,8 @@
   "Could not finish: {error}": "No se pudo finalizar: {error}",
   "Close Relf": "Cerrar Relf",
   "Close Relf? Queued work will be canceled. Work already in progress may finish in the background.": "¿Cerrar Relf? Se cancelarán las tareas en cola. Las tareas en curso pueden terminar en segundo plano.",
+  "Keep Relf open": "Mantener Relf abierto",
+  "Close Relf? Downloads and queued work will be canceled. Other work may finish in the background.": "¿Cerrar Relf? Se cancelarán las descargas y las tareas en cola. Es posible que otras tareas terminen en segundo plano.",
   "Saved {filename}": "Archivo guardado: {filename}",
   "Could not open recipe: {error}": "No se pudo abrir la receta: {error}",
   "Item is no longer in the app list: {filename}": "El elemento ya no está en la lista de aplicaciones: {filename}",

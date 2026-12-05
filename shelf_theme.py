@@ -208,6 +208,7 @@ def initial_geometry(window, width, height, *, parent=None):
     x = max(left, min(x, left + available_width - width))
     y = max(top, min(y, top + available_height - height))
     window.geometry(f"{width}x{height}+{x}+{y}")
+    return width, height
 
 
 def style_heading_dividers(style, color):

@@ -272,6 +272,8 @@
   "Could not finish: {error}": "Tidak dapat menyelesaikan operasi: {error}",
   "Close Relf": "Tutup Relf",
   "Close Relf? Queued work will be canceled. Work already in progress may finish in the background.": "Tutup Relf? Pekerjaan dalam antrean akan dibatalkan. Pekerjaan yang sedang berlangsung dapat selesai di latar belakang.",
+  "Keep Relf open": "Biarkan Relf tetap terbuka",
+  "Close Relf? Downloads and queued work will be canceled. Other work may finish in the background.": "Tutup Relf? Unduhan dan tugas dalam antrean akan dibatalkan. Tugas lain mungkin selesai di latar belakang.",
   "Saved {filename}": "{filename} telah disimpan",
   "Could not open recipe: {error}": "Tidak dapat membuka resep: {error}",
   "Item is no longer in the app list: {filename}": "Item tidak lagi ada di daftar aplikasi: {filename}",

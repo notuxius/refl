@@ -272,6 +272,8 @@
   "Could not finish: {error}": "کام مکمل نہیں ہو سکا: {error}",
   "Close Relf": "Relf بند کریں",
   "Close Relf? Queued work will be canceled. Work already in progress may finish in the background.": "کیا Relf بند کرنا ہے؟ قطار میں موجود کام منسوخ ہو جائیں گے۔ جاری کام پس منظر میں مکمل ہو سکتے ہیں۔",
+  "Keep Relf open": "Relf کھلا رکھیں",
+  "Close Relf? Downloads and queued work will be canceled. Other work may finish in the background.": "Relf بند کریں؟ ڈاؤن لوڈز اور قطار میں موجود کام منسوخ ہو جائیں گے۔ دوسرے کام پس منظر میں مکمل ہو سکتے ہیں۔",
   "Saved {filename}": "{filename} محفوظ ہو گئی۔",
   "Could not open recipe: {error}": "ریسپی نہیں کھل سکی: {error}",
   "Item is no longer in the app list: {filename}": "یہ آئٹم اب ایپس کی فہرست میں نہیں ہے: {filename}",

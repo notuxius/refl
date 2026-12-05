@@ -6,7 +6,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from releaseshelf import (app_folder_preference_path, load_targets, previous_versions_preference_path,
                           read_destination, validate_app_folder)
-from shelf_focus import make_modal
+from shelf_focus import clear_button_focus, make_modal
 from shelf_i18n import LANGUAGES, tr
 from shelf_icons import make_icon, set_button_icon
 from shelf_language_menu import LanguageMenu
@@ -189,6 +189,7 @@ class OptionsWindow(tk.Toplevel):
             self.fit_controls()
 
     def choose_download_folder(self):
+        clear_button_focus(self)
         folder = filedialog.askdirectory(parent=self, title=tr("Download folder"),
                                          initialdir=str(self.download_folder), mustexist=True)
         if not folder:
@@ -208,6 +209,7 @@ class OptionsWindow(tk.Toplevel):
         self.update_download_hint()
 
     def choose_app_folder(self):
+        clear_button_focus(self)
         folder = filedialog.askdirectory(parent=self, title=tr("App folder"),
                                          initialdir=str(self.selected_app_folder or Path.home()), mustexist=True)
         if not folder:
@@ -229,11 +231,13 @@ class OptionsWindow(tk.Toplevel):
             if count < 0:
                 raise ValueError
         except ValueError:
+            clear_button_focus(self)
             messagebox.showerror(title, tr("Enter a non-negative number of previous versions."), parent=self)
             return
         try:
             write_preference(previous_versions_preference_path(), f"{count}\n")
         except OSError as exc:
+            clear_button_focus(self)
             messagebox.showerror(title, tr("Could not save preference: {error}", error=error_detail(exc)), parent=self)
             return
         self.previous_versions.set(str(count))

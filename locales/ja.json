@@ -272,6 +272,8 @@
   "Could not finish: {error}": "完了できませんでした：{error}",
   "Close Relf": "Relf を終了",
   "Close Relf? Queued work will be canceled. Work already in progress may finish in the background.": "Relf を終了しますか？待機中の処理はキャンセルされます。実行中の処理はバックグラウンドで完了する場合があります。",
+  "Keep Relf open": "Relf を開いたままにする",
+  "Close Relf? Downloads and queued work will be canceled. Other work may finish in the background.": "Relf を閉じますか？ダウンロードと待機中の処理はキャンセルされます。他の処理はバックグラウンドで完了することがあります。",
   "Saved {filename}": "{filename} を保存しました",
   "Could not open recipe: {error}": "レシピを開けませんでした：{error}",
   "Item is no longer in the app list: {filename}": "アプリ一覧にこの項目はありません: {filename}",

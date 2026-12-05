@@ -272,6 +272,8 @@
   "Could not finish: {error}": "Не удалось завершить операцию: {error}",
   "Close Relf": "Закрыть Relf",
   "Close Relf? Queued work will be canceled. Work already in progress may finish in the background.": "Закрыть Relf? Задачи в очереди будут отменены. Уже запущенные операции могут завершиться в фоновом режиме.",
+  "Keep Relf open": "Оставить Relf открытым",
+  "Close Relf? Downloads and queued work will be canceled. Other work may finish in the background.": "Закрыть Relf? Загрузки и задачи в очереди будут отменены. Другие задачи могут завершиться в фоновом режиме.",
   "Saved {filename}": "Файл сохранён: {filename}",
   "Could not open recipe: {error}": "Не удалось открыть рецепт: {error}",
   "Item is no longer in the app list: {filename}": "Элемента больше нет в списке приложений: {filename}",

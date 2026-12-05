@@ -12,10 +12,10 @@ from recipe_editor import EditorNotebook, TAB_PADDING, recipe_bytes, save_recipe
 from releaseshelf import ERRORS
 from shelf_checkboxes import checkbox_image, header_image
 from shelf_checklist import Checklist, SetupStep, catalog_item, run_checklist_step
-from shelf_focus import make_modal
+from shelf_focus import clear_button_focus, make_modal
 from shelf_i18n import tr
 from shelf_icons import set_button_icon
-from shelf_message import error_detail
+from shelf_message import error_detail, message
 from shelf_paint import stage_window
 from shelf_scroll import grid_scrollable
 from shelf_text import FittedLabel, FittedTreeview
@@ -23,7 +23,7 @@ from shelf_theme import BUTTON_GAP, combobox, initial_geometry, style_titlebar
 
 
 class ChecklistWindow(tk.Toplevel):
-    def __init__(self, parent, catalog, path, palette, on_saved, history, on_result, on_exit):
+    def __init__(self, parent, catalog, path, palette, on_saved, history, on_result, on_exit, on_operation_result):
         self.original = path.read_bytes()
         self.data = json.loads(self.original.decode("utf-8-sig"))
         self.item = catalog_item(self.data)
@@ -34,6 +34,7 @@ class ChecklistWindow(tk.Toplevel):
         self.resizable(False, False)
         self.path, self.catalog, self.on_saved = path, catalog, on_saved
         self.history, self.on_result, self.on_exit = history, on_result, on_exit
+        self.on_operation_result = on_operation_result
         self.title(f"{tr('Edit item')} — {self.item.name or self.item.id}")
         self.transient(parent)
         self.running = self.busy = False
@@ -209,6 +210,7 @@ class ChecklistWindow(tk.Toplevel):
             self.detail.set(detail)
 
     def choose_folder(self):
+        clear_button_focus(self)
         if folder := filedialog.askdirectory(parent=self, title=tr("Software folder")):
             self.folder.set(folder)
 
@@ -312,15 +314,21 @@ class ChecklistWindow(tk.Toplevel):
             if event is None:
                 self.running = False
                 self.set_busy(self.busy)
+                self.on_operation_result()
                 return
             i, status, detail = event
             if status == "history_error":
-                self.error.set(tr("Could not save checklist status: {error}", error=tr(detail)))
+                issue = message("Could not save checklist status: {error}", error=detail)
+                self.error.set(tr(issue))
+                self.on_operation_result(issue=issue)
                 continue
             self.listing.set_values(str(i), (self.item.steps[i].label, tr(status)))
             self.outputs[i] = tr(detail) if status == "Error" else detail
             if status in ("Applied", "Error"):
                 self.on_result(self.path)
+            if status == "Error" and self.on_operation_result(issue=message("Could not finish: {error}", error=detail)):
+                self.listing.selection_set(str(i))
+                self.listing.see(str(i))
             self.show_detail()
 
     def close(self):

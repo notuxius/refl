@@ -63,14 +63,18 @@ def make_icon(master, name, color, size=16):
                        down=name == "triangle_down")
         return icon
     y, cell_width = {16: (0, 20), 20: (16, 20), 28: (36, 28)}[size]
-    # Each tile is aligned to both cell widths, so no icon crosses a tile boundary.
-    tile, x = divmod(NAMES.index(name) * cell_width, 140)
+    if name == "checkmark":
+        filename, x = "checkmark.png", 0
+    else:
+        # Each tile is aligned to both cell widths, so no icon crosses a tile boundary.
+        tile, x = divmod(NAMES.index(name) * cell_width, 140)
+        filename = f"commands/{tile}.png"
     root = master._root()
     if not hasattr(root, "_command_tiles"):
         root._command_tiles = {}
-    key = (tile, color)
+    key = (filename, color)
     if key not in root._command_tiles:
-        atlas = tinted_strip(f"commands/{tile}.png", color)
+        atlas = tinted_strip(filename, color)
         root._command_tiles[key] = tk.PhotoImage(master=root, data=atlas, format="png")
     strip = root._command_tiles[key]
     icon = tk.PhotoImage(master=master, width=size, height=size)
