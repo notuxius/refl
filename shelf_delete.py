@@ -9,7 +9,7 @@ import re
 import shutil
 
 from fetch_sources import Recipe, filename
-from fetch_store import (check_link, fetch_lock, is_folder_target, previous_app_folder, read_state,
+from fetch_store import (check_link, fetch_lock, is_folder_target, partial_paths, previous_app_folder, read_state,
                          retry_readonly_removal, target_for_version)
 from releaseshelf import APP_DIR, load_targets, read_jobs, target_for_job
 from shelf_checklist import LocalItem
@@ -92,11 +92,13 @@ def deletion_plan(mode, path, job, dest, targets, *, app_folder=None):
             app_folders.add(primary.parent)
         if (root / ".previous-app").is_dir():
             folders.add(root / ".previous-app")
+        partials = [file for file in partial_paths(root) if file.is_file()]
+        if not app_folders and not partials:
+            raise ValueError("This item has no app folder.")
+        manifests.extend(partials)
     else:
         raise ValueError("This item has no app folder.")
 
-    if not app_folders and isinstance(job, Recipe):
-        raise ValueError("This item has no app folder.")
     folders.update(folder for folder in app_folders if folder.is_dir())
     protected = [APP_DIR, path.parent, dest, targets.resolve(), Path.home()]
     if os.environ.get("SystemRoot"):

@@ -58,7 +58,9 @@ The app menu shows **Close** when Relf detects the app is running and can close 
 
 Choose **More → Close running apps** to review and confirm all running apps that Relf detects in your app list. Relf requests a normal close first and asks separately before force-closing each app that stays open.
 
-If you close the Relf window during an operation, Relf asks you to confirm. It cancels queued work and lets active changes finish in the background. When you reopen Relf, your app list and completed work are still available. Use **Get updates** again for a download that was canceled before it finished.
+If you close the Relf window during an operation, Relf asks you to confirm. It cancels queued work and lets active changes finish in the background. When you reopen Relf, your app list and completed work are still available.
+
+If a download stops, choose **Get updates** again. Relf saves partial downloads across retries and restarts, including when you cancel. Automatic retries, the CLI, and Relf’s own updater also resume from the last saved byte. Progress includes the bytes already downloaded. Relf starts over if the file changed, the server cannot send the remaining bytes, or there’s no checksum, strong ETag, or last-modified date to identify the file. Relf verifies the complete download before replacing your saved copy.
 
 Right-click an item to choose how much to delete. Each command asks for confirmation.
 

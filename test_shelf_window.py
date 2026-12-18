@@ -1762,6 +1762,8 @@ class DesktopTest(unittest.TestCase):
         saved = root / "releases" / release
         saved.mkdir(parents=True)
         (saved / "download.zip").write_bytes(b"cache")
+        (root / ".download.part").write_bytes(b"partial")
+        (root / ".download.json").write_text("{}")
         hashes = {"files/" + name: "hash" for name in payload}
         manifest = {"release": release, "version": "1", "sha256": hashes,
                     "published": {"path": str(live / "tool.exe"), "stats": hashes, "companions": ["manual.txt"]}}
@@ -1770,6 +1772,7 @@ class DesktopTest(unittest.TestCase):
         with patch("shelf_window.deletion_dialog", return_value=True):
             self.right_click_app(str(path)).buttons["Delete item with data"].invoke()
         self.assertFalse(path.exists() or saved.exists() or (root / "current.json").exists())
+        self.assertFalse(list(root.glob(".download.*")))
         self.assertFalse(live.exists())
         self.assertTrue((companions / "manual.txt").exists())
 
@@ -3522,12 +3525,13 @@ class DesktopTest(unittest.TestCase):
         self.assertEqual(alpha_file.read_bytes(), b"fixture")
 
         response = GatedDownload()
+        response.headers["ETag"] = '"beta"'
         with (patch("fetch_sources.read_page", return_value="1"),
               patch("fetch_sources.open_url", return_value=response),
               patch("shelf_window.confirmation_dialog", return_value=True)):
             ui.start("fetch", key=beta)
             try:
-                self.wait_for(response.waiting.is_set)
+                self.wait_for(lambda: ui.download_progress.percent["text"] == "50%")
                 ui.close()
                 self.assertEqual(window.state(), "withdrawn")
                 self.wait_for(lambda: not window.winfo_exists())
@@ -3541,11 +3545,15 @@ class DesktopTest(unittest.TestCase):
         self.assertEqual(set(reopened.jobs), {alpha, beta})
         self.assertEqual(reopened.results[alpha].local, "1")
         self.assertEqual(alpha_file.read_bytes(), b"fixture")
+        rest = io.BytesIO(b"load")
+        rest.status = 206
+        rest.headers = {"Content-Range": "bytes 4-7/8", "ETag": '"beta"'}
         with (patch("fetch_sources.read_page", return_value="1"),
-              patch("fetch_sources.open_url", side_effect=download_fixture)):
+              patch("fetch_sources.open_url", return_value=rest) as network):
             reopened.start("fetch", key=beta)
             self.wait_for(lambda: not reopened.busy)
-        self.assertEqual((self.dest / "beta" / "current" / "beta.bin").read_bytes(), b"fixture")
+        self.assertEqual(network.call_args.kwargs["headers"], {"Range": "bytes=4-", "If-Range": '"beta"'})
+        self.assertEqual((self.dest / "beta" / "current" / "beta.bin").read_bytes(), b"download")
 
     def test_close_prompt_follows_the_download_outcome(self):
         key = self.keys[0]
@@ -5588,7 +5596,7 @@ class DesktopTest(unittest.TestCase):
                 self.assertEqual((stage / "Relf.exe").read_bytes(), payload)
                 download.assert_called_once_with("https://github.com/notuxius/refl/releases/download/v1.0.0/Relf.exe")
 
-    def test_closing_relf_cancels_and_discards_a_partial_self_update(self):
+    def test_closing_relf_keeps_a_resumable_self_update_outside_staging(self):
         release = RelfUpdate("1.0.0", "", 8, hashlib.sha256(b"download").hexdigest())
         executable = self.dest.parent / "Relf.exe"
         response = GatedDownload()
@@ -5604,6 +5612,7 @@ class DesktopTest(unittest.TestCase):
                 self.ui.on_destroy(close_event)
                 self.assertEqual(staging.result(timeout=5), (None, None))
                 self.assertFalse(list(executable.parent.glob(".relf-update-*")))
+                self.assertEqual((executable.parent / ".relf-download/.download.part").read_bytes(), b"down")
             finally:
                 response.resume.set()
 

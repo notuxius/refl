@@ -3,6 +3,7 @@
 from base64 import b64encode
 from contextlib import suppress
 from dataclasses import dataclass
+from functools import partial
 import hashlib
 from http.client import HTTPException
 import json
@@ -20,8 +21,9 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from fetch_sources import (GitHubRateLimited, defer_github_checks, digest, open_url, read_page,
-                           sha256, windows_product_version, write_chunks)
-from shelf_cancel import cancel_scope, publisher_items, read_chunks
+                           sha256, windows_product_version)
+from fetch_store import check_link, download_file, fetch_lock
+from shelf_cancel import cancel_scope
 from shelf_i18n import tr
 from shelf_message import message
 from shelf_version import __version__
@@ -198,15 +200,10 @@ def check_for_update():
     return version, checked_update(version, notes, asset["size"], checksum, signature)
 
 
-def download_update(update, staged, *, on_progress=None):
+def download_update(update, staged, *, on_progress=None, cache=None):
     url = f"{RELEASE_DOWNLOAD}/v{update.version}/{EXE_NAME}"
-
-    def chunks():
-        with open_url(url) as response:
-            yield from read_chunks(response)
-
-    with staged.open("xb") as target:
-        write_chunks(publisher_items(chunks), target, update.size, on_progress)
+    download_file(cache or staged.parent, staged, partial(open_url, url), update.version,
+                  update.checksum, on_progress, size=update.size)
     verify_update(update, staged)
     if windows_product_version(staged) != update.version:
         raise ValueError("The downloaded Relf.exe version does not match the GitHub release.")
@@ -218,13 +215,20 @@ def verify_update(update, staged):
 
 
 def stage_update(executable, update, *, on_progress=None, cancel=None):
+    cache = executable.parent / ".relf-download"
+    check_link(cache)
+    check_link(cache / ".fetch.lock")
     stage = Path(tempfile.mkdtemp(prefix=".relf-update-", dir=executable.parent))
     try:
-        with cancel_scope(cancel):
-            download_update(update, stage / EXE_NAME, on_progress=on_progress)
+        with cancel_scope(cancel), fetch_lock(cache):
+            download_update(update, stage / EXE_NAME, on_progress=on_progress, cache=cache)
     except Exception:
         discard_update(stage)
         raise
+    finally:
+        with suppress(OSError):
+            (cache / ".fetch.lock").unlink(missing_ok=True)
+            cache.rmdir()
     return stage
 
 

@@ -11,7 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 import zipfile
-from contextlib import closing
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import timezone
@@ -23,7 +23,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, unquote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from shelf_cancel import check_canceled, file_sha256, publisher_items, read_chunks, wait_cancellable
+from shelf_cancel import check_canceled, file_sha256, read_chunks, wait_cancellable
 from shelf_message import message
 from shelf_pe_version import pe_file_version
 from shelf_running_app import configured_executable, running_executable
@@ -852,12 +852,12 @@ def copy_with_progress(response, target, total, on_progress):
     write_chunks(read_chunks(response), target, total, on_progress)
 
 
-def write_chunks(chunks, target, total, on_progress):
-    received = reported = 0
+def write_chunks(chunks, target, total, on_progress, *, offset=0):
+    received = reported = offset
     next_report = 0
     try:
         if on_progress:
-            on_progress(0, total)
+            on_progress(offset, total)
         for chunk in chunks:
             check_canceled()
             target.write(chunk)
@@ -876,7 +876,8 @@ def write_chunks(chunks, target, total, on_progress):
             on_progress(None, None)
 
 
-def download_chunks(recipe, release):
+@contextmanager
+def open_download(recipe, release, *, headers=None):
     download = release.download
     if re.fullmatch(r"https://www\.majorgeeks\.com/mg/getmirror/[a-zA-Z0-9_-]+,\d+\.html", download):
         # MajorGeeks rotates the file server and token on its mirror landing page.
@@ -885,8 +886,9 @@ def download_chunks(recipe, release):
         if not mirror:
             raise ValueError("MajorGeeks did not provide a download link")
         download = mirror[1]
-    stream = (open_windows_iso(release.version, release.checksum, download) if recipe.download_resolver
-              else open_url(download))
+    options = {"headers": headers} if headers else {}
+    stream = (open_windows_iso(release.version, release.checksum, download, **options) if recipe.download_resolver
+              else open_url(download, **options))
     with stream as response:
         if release.modified and response.headers.get("Last-Modified") != release.modified:
             raise ValueError("Installer changed during the download. Check for updates again.")
@@ -898,18 +900,68 @@ def download_chunks(recipe, release):
             if token is None or response.url != release.download:
                 raise ValueError("Unrecognized publisher download confirmation")
         else:
-            yield from response_chunks(response)
+            yield response
             return
     data = urlencode({"ses": token[1]}).encode("ascii")
-    with open_url(release.download, data=data) as response:
+    with open_url(release.download, data=data, **options) as response:
         if response.headers.get_content_type() == "text/html":
             raise ValueError("Publisher returned a confirmation page instead of the archive")
-        yield from response_chunks(response)
+        yield response
 
 
-def response_chunks(response):
-    length = response.headers.get("Content-Length")
-    yield int(length) if length is not None else None
+def range_validator(headers):
+    etag = headers.get("ETag", "")
+    if re.fullmatch(r'"[!#-~]*"', etag):
+        return etag
+    modified = headers.get("Last-Modified", "")
+    if re.fullmatch(r"[A-Za-z]{3}, \d\d [A-Za-z]{3} \d{4} \d\d:\d\d:\d\d GMT", modified, re.ASCII):
+        return modified
+    return ""
+
+
+def resumed_size(headers, offset, total, validator):
+    match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", headers.get("Content-Range", ""), re.ASCII | re.I)
+    if not match or (validator and range_validator(headers) != validator):
+        return None
+    start, end, size = map(int, match.groups())
+    if start != offset or end < start or end != size - 1 or total not in (None, size):
+        return None
+    if headers.get("Content-Length") not in (None, str(size - offset)):
+        return None
+    return size
+
+
+def download_chunks(open_stream, offset, total, validator):
+    """Send the accepted offset and whole file size to the writer before any bytes."""
+    if offset:
+        headers = {"Range": f"bytes={offset}-"}
+        if validator:
+            headers["If-Range"] = validator
+        try:
+            with open_stream(headers=headers) as response:
+                if getattr(response, "status", None) != 206:
+                    # If-Range failed or ranges are unsupported. Use this full response once.
+                    yield from full_download(response)
+                    return
+                size = resumed_size(response.headers, offset, total, validator)
+                if size is not None:
+                    yield offset, size, validator
+                    yield from read_chunks(response)
+                    return
+        except HTTPError as exc:
+            if exc.code not in (412, 416):
+                raise
+            exc.close()
+    with open_stream() as response:
+        yield from full_download(response)
+
+
+def full_download(response):
+    fields = getattr(response, "headers", {})
+    if getattr(response, "status", None) not in (None, 200) or fields.get("Content-Range"):
+        raise ValueError("Incomplete or empty download")
+    length = fields.get("Content-Length")
+    yield 0, int(length) if length is not None else None, range_validator(fields)
     yield from read_chunks(response)
 
 
@@ -968,16 +1020,8 @@ def extract_windows_archive(archive, destination, *, prefix="", members=None):
             process.stdout.close()
 
 
-def stage_release(recipe, release, folder, on_progress=None):
+def stage_release(recipe, release, folder):
     archive = folder / release.archive
-    with closing(publisher_items(lambda: download_chunks(recipe, release))) as chunks:
-        expected = next(chunks)
-        with archive.open("xb") as target:
-            write_chunks(chunks, target, expected, on_progress)
-    check_canceled()
-    size = archive.stat().st_size
-    if not size or (expected is not None and size != expected):
-        raise ValueError("Incomplete or empty download")
     archive_checksum = digest(archive)
     if release.checksum and archive_checksum != release.checksum:
         raise ValueError(message("Publisher SHA-256 mismatch for {file}", file=release.archive))

@@ -1,6 +1,7 @@
 """Local releases, stable output files, and recoverable publication."""
 
 import ctypes
+import hashlib
 import json
 import os
 import re
@@ -8,16 +9,16 @@ import shutil
 import stat
 import tempfile
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from ctypes import wintypes
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 
-from fetch_sources import (PORTABLE_ARCHIVES, digest, filename, github_release_type, stage_release,
-                           version_is_newer, windows_product_version)
-from shelf_cancel import JobCanceled, cancel_scope, check_canceled, read_chunks
+from fetch_sources import (PORTABLE_ARCHIVES, digest, download_chunks, filename, github_release_type, open_download,
+                           stage_release, version_is_newer, windows_product_version, write_chunks)
+from shelf_cancel import JobCanceled, cancel_scope, check_canceled, publisher_items, read_chunks
 from shelf_message import error_detail, message
 from shelf_running_app import app_is_running, request_app_close
 from shelf_shortcuts import shortcut_path, write_shortcut
@@ -183,6 +184,7 @@ def prune_legacy_archive(root, folder, recipe, output):
 def prune_releases(root, recipe, output, current, pending=None, *, previous_versions=0):
     """Called under the fetch lock. Keep history and unfinished publications."""
     check_link(root)
+    discard_partial(root)
     releases = root / "releases"
     check_link(releases)
     keep = {entry["release"] for entry in (current, pending) if entry} if pending else set()
@@ -476,6 +478,75 @@ def discard_candidate(root, candidate, current):
             shutil.rmtree(folder, onexc=retry_readonly_removal)
 
 
+def partial_paths(root):
+    return root / ".download.part", root / ".download.json"
+
+
+def discard_partial(root):
+    for path in partial_paths(root):
+        check_link(path)
+        path.unlink(missing_ok=True)
+
+
+def resume_info(part, metadata, key, checksum):
+    try:
+        stat_info = part.stat()
+        saved = json.loads(metadata.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return None
+    if not isinstance(saved, dict) or saved.get("key") != key or stat_info.st_nlink != 1:
+        return None
+    offset, total, validator = stat_info.st_size, saved.get("total"), saved.get("validator")
+    if not offset or (total is not None and (type(total) is not int or offset > total)):
+        return None
+    if checksum:
+        return offset, total, ""
+    if not isinstance(validator, str) or not validator or not validator.isascii() or not validator.isprintable():
+        return None
+    if offset == total or ("stamp" in saved and saved["stamp"] != stamp(part)):
+        return None
+    return offset, total, validator
+
+
+def download_file(root, target, open_stream, identity, checksum, on_progress, *, size=None):
+    """Keep only the unfinished transfer outside the disposable staging directory."""
+    part, metadata = partial_paths(root)
+    for path in (root, part, metadata):
+        check_link(path)
+    # Avoid persisting signed URLs. A known digest also permits a different mirror.
+    key = hashlib.sha256(json.dumps([identity, checksum, size]).encode()).hexdigest()
+    offset, total, validator = resume_info(part, metadata, key, checksum) or (0, size, "")
+    if offset and offset == total:
+        # A cancellation after the last write can go straight to SHA-256 verification.
+        part.rename(target)
+        metadata.unlink()
+        return
+    read = partial(download_chunks, open_stream, offset, total, validator)
+    with closing(publisher_items(read)) as chunks:
+        offset, length, validator = next(chunks)
+        total = size if size is not None else length
+        if not offset:
+            discard_partial(root)
+        path = part if checksum or validator else target
+        if path == part:
+            state = {"key": key, "total": total, "validator": "" if checksum else validator}
+            write_state(metadata, state)
+        try:
+            with path.open("ab" if offset else "xb") as output:
+                write_chunks(chunks, output, total, on_progress, offset=offset)
+            check_canceled()
+            received = path.stat().st_size
+            if not received or (total is not None and received != total):
+                raise ValueError("Incomplete or empty download")
+        except Exception:
+            if path == part and not checksum and part.is_file():
+                write_state(metadata, {**state, "stamp": stamp(part)})
+            raise
+    if path == part:
+        part.rename(target)
+        metadata.unlink()
+
+
 def download(root, recipe, release, on_progress=None):
     releases = root / "releases"
     releases.mkdir(exist_ok=True)
@@ -484,7 +555,11 @@ def download(root, recipe, release, on_progress=None):
         folder = Path(temp) / "payload"
         folder.mkdir()
         members = recipe.versioned_members(release.version)
-        archive_checksum = stage_release(members, release, folder, on_progress)
+        identity = (recipe.fingerprint(), release.version, release.archive, release.modified,
+                    release.asset, release.download if not release.checksum else "")
+        download_file(root, folder / release.archive, partial(open_download, members, release),
+                      identity, release.checksum, on_progress)
+        archive_checksum = stage_release(members, release, folder)
         names = members.expected_files(release.archive)
         if recipe.extract_folder:
             names = [release.archive, *(p.relative_to(folder).as_posix() for p in

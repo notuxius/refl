@@ -550,7 +550,7 @@ class RelfTest(unittest.TestCase):
             self.assertIn("Verified: 1.27", self.cli("verify"))
 
     def test_publisher_confirmation_download(self):
-        from fetch_sources import Release, download_chunks
+        from fetch_sources import Release, open_download
         url = "https://publisher.ucoz.ru/tool.exe"
         release = Release("1", url, "tool.exe", None)
         recipe = Recipe.from_data(self.recipe)
@@ -558,24 +558,27 @@ class RelfTest(unittest.TestCase):
         form["Content-Type"] = "text/html"
         responses = [addinfourl(io.BytesIO(b'<input type="hidden" name="ses" value="x+/=">'), form, url),
                      addinfourl(io.BytesIO(b"archive"), Message(), url)]
-        with patch("fetch_sources.open_url", side_effect=responses) as request:
-            self.assertEqual(list(download_chunks(recipe, release)), [None, b"archive"])
+        with (patch("fetch_sources.open_url", side_effect=responses) as request,
+              open_download(recipe, release) as response):
+            self.assertEqual(response.read(), b"archive")
         request.assert_called_with(url, data=b"ses=x%2B%2F%3D")
 
     def test_majorgeeks_download_follows_current_mirror_link(self):
-        from fetch_sources import Release, download_chunks
+        from fetch_sources import Release, open_download
         page = "https://www.majorgeeks.com/mg/getmirror/tool,1.html"
         url = "https://files3.majorgeeks.com/token/downloads/tool.zip"
         release = Release("1", page, "tool.zip", None)
         recipe = Recipe.from_data(self.recipe)
         with patch("fetch_sources.read_page", return_value=f"<!-- Debug: {url} -->") as landing, \
              patch("fetch_sources.open_url", return_value=addinfourl(io.BytesIO(b"zip"), Message(), url)) as request:
-            self.assertEqual(list(download_chunks(recipe, release)), [None, b"zip"])
+            with open_download(recipe, release) as response:
+                self.assertEqual(response.read(), b"zip")
             landing.assert_called_once_with(page)
             request.assert_called_once_with(url)
         with patch("fetch_sources.read_page", return_value="<!-- Debug: https://unrelated.example/tool.zip -->"):
             with self.assertRaisesRegex(ValueError, "download link"):
-                list(download_chunks(recipe, release))
+                with open_download(recipe, release):
+                    pass
 
     def test_versioned_member_tracks_new_filename(self):
         self.recipe["extract"] = ["Tool {version}.exe"]
@@ -930,6 +933,128 @@ class RelfTest(unittest.TestCase):
                 self.assertFalse((root / "current.json").exists())
                 self.assertEqual(list(root.glob(".stage-*")), [])
                 self.assertEqual(list((root / "releases").iterdir()), [])
+                self.assertFalse(list(root.glob(".download.*")))  # No checksum or server validator.
+
+    def test_interrupted_iso_resumes_in_a_new_cli_process(self):
+        payload = b"0123456789"
+        requests = []
+
+        class Interrupted(Publisher):
+            def do_GET(self):
+                requests.append(self.headers.get("Range"))
+                if len(requests) == 1:
+                    self.send_response(200)
+                    self.send_header("Content-Length", "10")
+                    self.end_headers()
+                    self.wfile.write(payload[:4])
+                else:
+                    self.send_response(206)
+                    self.send_header("Content-Length", "6")
+                    self.send_header("Content-Range", "bytes 4-9/10")
+                    self.end_headers()
+                    self.wfile.write(payload[4:])
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Interrupted) as server:
+            self.use_http = True
+            self.recipe_file.write_text(json.dumps({
+                "id": self.recipe["id"], "direct_version": "1.2",
+                "direct_download": f"http://127.0.0.1:{server.server_port}/image.iso",
+                "sha256": hashlib.sha256(payload).hexdigest(),
+            }))
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                self.assertIn("Incomplete", self.cli("fetch", success=False))
+                self.assertFalse(self.manifest.exists())
+                self.assertIn("Updated", self.cli("fetch"))
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertEqual(requests, [None, "bytes=4-"])
+        self.assertEqual((self.job / "current/image.iso").read_bytes(), payload)
+        self.assertFalse(list(self.job.glob(".download.*")))
+
+    def test_retry_uses_if_range_and_reports_whole_file_progress(self):
+        data = self.archive.read_bytes()
+        job = Recipe.read(self.recipe_file)
+        for header, value in (("ETag", '"original"'), ("Last-Modified", "Tue, 10 Nov 2026 16:20:57 GMT")):
+            with self.subTest(header=header):
+                first = addinfourl(io.BytesIO(data[:10]), {header: value, "Content-Length": str(len(data))},
+                                   job.download, 200)
+                rest = addinfourl(io.BytesIO(data[10:]), {
+                    header: value, "Content-Range": f"bytes 10-{len(data)-1}/{len(data)}",
+                }, job.download, 206)
+                progress = []
+                with (patch("fetch_sources.read_page", return_value="SampleTool v1.27"),
+                      patch("fetch_sources.open_url", side_effect=[first, rest]) as network):
+                    result = execute("fetch", job, self.dest / header, {},
+                                     lambda a, b: progress.append((a, b)), retry_delays=(0,))
+                self.assertEqual(result.status, "Updated", result.detail)
+                network.assert_called_with(job.download, headers={"Range": "bytes=10-", "If-Range": value})
+                self.assertEqual(progress[-3:], [(10, len(data)), (len(data), len(data)), (None, None)])
+
+    def test_bad_range_or_changed_file_never_appends_to_saved_bytes(self):
+        job = Recipe.from_data({**self.recipe, "extract": [], "download": "https://publisher.example/tool.bin"})
+        ranges = {"wrong offset": "bytes 2-5/6", "wrong size": "bytes 3-6/7", "changed tag": "bytes 3-5/6"}
+        for case in ("ignored", *ranges, "416", "changed version", "edited partial"):
+            with self.subTest(case=case):
+                first = addinfourl(io.BytesIO(b"old"), {"Content-Length": "6", "ETag": '"a"'}, job.download, 200)
+                replies = [first]
+                if case == "416":
+                    replies.append(HTTPError(job.download, 416, "Bad range", {}, io.BytesIO()))
+                elif case in ranges:
+                    fields = {"ETag": '"b"' if case == "changed tag" else '"a"',
+                              "Content-Range": ranges[case]}
+                    replies.append(addinfourl(io.BytesIO(b"end"), fields, job.download, 206))
+                replies.append(addinfourl(io.BytesIO(b"newend"), {"Content-Length": "6"}, job.download, 200))
+                version = "1.28" if case == "changed version" else "1.27"
+                def retry():
+                    if case == "edited partial":
+                        (self.dest / case / job.id / ".download.part").write_bytes(b"edit")
+
+                with (patch("fetch_sources.read_page", side_effect=["SampleTool v1.27", f"SampleTool v{version}"]),
+                      patch("fetch_sources.open_url", side_effect=replies) as network):
+                    result = execute("fetch", job, self.dest / case, {}, retry_delays=(0,), on_retry=retry)
+                self.assertEqual(result.status, "Updated", result.detail)
+                self.assertEqual(network.call_count, len(replies))
+                self.assertEqual("headers" in network.call_args_list[1].kwargs,
+                                 case not in ("changed version", "edited partial"))
+                self.assertEqual((self.dest / case / job.id / "current/tool.bin").read_bytes(), b"newend")
+
+    def test_changed_checksum_restarts_a_same_version_download(self):
+        job = Recipe.from_data({**self.recipe, "download": "https://publisher.example/tool.bin",
+                                "sha256_pattern": r"sha256=(\S+)", "extract": []})
+        first = addinfourl(io.BytesIO(b"old"), {"Content-Length": "6"}, job.download, 200)
+        fresh = addinfourl(io.BytesIO(b"newend"), {}, job.download, 200)
+        pages = [f"SampleTool v1.27 sha256={hashlib.sha256(data).hexdigest()}" for data in (b"oldend", b"newend")]
+        with (patch("fetch_sources.read_page", side_effect=pages),
+              patch("fetch_sources.open_url", side_effect=[first, fresh]) as network):
+            result = execute("fetch", job, self.dest, {}, retry_delays=(0,))
+        self.assertEqual(result.status, "Updated", result.detail)
+        network.assert_called_with(job.download)
+        self.assertEqual((self.job / "current/tool.bin").read_bytes(), b"newend")
+
+    def test_windows_iso_resumes_after_timeout_with_a_new_microsoft_link(self):
+        job = Recipe.from_data({
+            "id": self.recipe["id"], "page": "https://www.microsoft.com/en-us/software-download/windows11",
+            "version_pattern": r"version=(\S+)", "sha256_pattern": r"sha256=(\S+)",
+            "download_resolver": "windows-11-english-x64", "filename": "image.iso",
+        })
+        page = "version=26H2 sha256=" + hashlib.sha256(b"abcdef").hexdigest()
+        url = "https://software.download.prss.microsoft.com/retail.iso"
+        first = addinfourl(io.BytesIO(), {}, url, 200)
+        rest = addinfourl(io.BytesIO(b"def"), {"Content-Range": "bytes 3-5/6"}, url, 206)
+        with (patch("fetch_sources.read_page", return_value=page),
+              patch("shelf_windows_iso.windows_iso_url", side_effect=[url + "?a", url + "?b"]),
+              patch("shelf_windows_iso.build_opener") as opener,
+              patch.object(first, "read1", side_effect=[b"abc", TimeoutError()])):
+            opener.return_value.open.side_effect = [first, rest]
+            result = execute("fetch", job, self.dest, {}, retry_delays=(0,))
+        self.assertEqual(result.status, "Updated", result.detail)
+        request = opener.return_value.open.call_args.args[0]
+        self.assertEqual(request.full_url, url + "?b")
+        self.assertEqual(request.get_header("Range"), "bytes=3-")
+        self.assertEqual((self.job / "current/image.iso").read_bytes(), b"abcdef")
 
     def test_cancel_stalled_publisher_reads_releases_the_job(self):
         job = Recipe.read(self.recipe_file)

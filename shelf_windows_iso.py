@@ -109,7 +109,7 @@ def windows_iso_url(version):
 
 
 @contextmanager
-def open_windows_iso(version, checksum, mirror=""):
+def open_windows_iso(version, checksum, mirror="", *, headers=None):
     """Stream a checksum-pinned mirror or request a link from Microsoft."""
     from fetch_sources import open_url
 
@@ -119,17 +119,21 @@ def open_windows_iso(version, checksum, mirror=""):
     response = None
     if mirror:
         try:
-            response = open_url(mirror)
+            response = open_url(mirror, headers=headers)
         except URLError as exc:
+            if headers and isinstance(exc, HTTPError) and exc.code in (412, 416):
+                raise
             report_publisher_backpressure(exc)
             if isinstance(exc, HTTPError):
                 exc.close()
     if response is None:
-        request = Request(windows_iso_url(version), headers={"User-Agent": f"Relf/{__version__}"})
+        request = Request(windows_iso_url(version), headers={"User-Agent": f"Relf/{__version__}", **(headers or {})})
         check_canceled()
         try:
             response = build_opener(MicrosoftRedirect()).open(request, timeout=30)
         except HTTPError as exc:
+            if headers and exc.code in (412, 416):
+                raise
             report_publisher_backpressure(exc)
             exc.close()
             raise ValueError(message("Microsoft ISO download returned HTTP {status}.", status=exc.code)) from None

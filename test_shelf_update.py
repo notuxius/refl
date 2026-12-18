@@ -134,6 +134,28 @@ class UpdateTest(unittest.TestCase):
                   self.assertRaisesRegex(ValueError, "version does not match")):
                 download_update(release, stage / "wrong-version.exe")
 
+    def test_self_update_resumes_and_still_checks_the_whole_executable(self):
+        payload = b"new relf"
+        release = RelfUpdate("0.10.0", "", len(payload), hashlib.sha256(payload).hexdigest())
+        for suffix in (b"relf", b"oops"):
+            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as tmp:
+                executable = Path(tmp) / "Relf.exe"
+                rest = io.BytesIO(suffix)
+                rest.status = 206
+                rest.headers = {"Content-Range": "bytes 4-7/8"}
+                with (patch("shelf_update.open_url", side_effect=[io.BytesIO(b"new "), rest]) as network,
+                      patch("shelf_update.windows_product_version", return_value=release.version)):
+                    with self.assertRaisesRegex(ValueError, "Incomplete"):
+                        stage_update(executable, release)
+                    if suffix == b"relf":
+                        stage = stage_update(executable, release)
+                        self.assertEqual((stage / "Relf.exe").read_bytes(), payload)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "SHA-256"):
+                            stage_update(executable, release)
+                    self.assertEqual(network.call_args.kwargs["headers"], {"Range": "bytes=4-"})
+                    self.assertFalse((Path(tmp) / ".relf-download").exists())
+
     def test_install_rejects_a_changed_staged_executable(self):
         payload = b"new relf"
         release = RelfUpdate("0.10.0", "", len(payload), hashlib.sha256(payload).hexdigest())

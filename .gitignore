@@ -2,6 +2,7 @@
 /targets.json
 /build/
 /dist/
+/.relf-download/
 /design/
 *.exe
 __pycache__/
