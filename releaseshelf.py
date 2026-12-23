@@ -16,7 +16,8 @@ from pathlib import Path
 from threading import Lock
 from time import sleep
 
-from fetch_sources import GitHubRateLimited, Recipe, Release, defer_github_checks, filename, github_wait_seconds
+from fetch_sources import (GitHubRateLimited, Recipe, Release, defer_github_checks, filename, folder_name,
+                           github_wait_seconds)
 from fetch_store import (DOWNGRADE_SKIPPED, ISO_VERSION, Result, check_link, fetch_lock, is_folder_target,
                          is_versioned_iso_target, matches, previous_app_folder, read_state, resume_publication,
                          run_release, verify)
@@ -234,15 +235,41 @@ def target_for_job(job, targets, dest, app_folder=None, settings=None):
     if keys:
         return targets[keys[0]]
     if app_folder is not None:
-        folder = validate_app_folder(app_folder, dest) / job.cache_root(dest).name
+        library = validate_app_folder(app_folder, dest)
+        root = job.cache_root(dest)
+        category = library / folder_name(job.category, "Uncategorized")
+        folder = category / folder_name(job.name, root.name)
+        # Keep an existing ID-based publication usable across upgrades.
+        legacy = library / root.name
+        state = read_state(root, "current.json") or {}
+        published = Path(state.get("published", {}).get("path", "")).parent
+        if published == legacy and legacy.is_dir():
+            folder = legacy
+        check_link(folder.parent)
         check_link(folder)
         target = folder / "{filename}"
         if target in targets.values():
             raise ValueError(message("Choose a dedicated app folder outside Relf storage and other targets: {path}",
                                      path=folder))
         validate_folder_target(target, dest, settings or dest / "targets.json", targets.values())
+        if published != folder and folder.is_dir() and any(folder.iterdir()):
+            raise ValueError(message("A different app folder already exists at {path}.", path=folder))
         return target
     return None
+
+
+def batch_targets(path, dest, app_folder, jobs):
+    """Reserve automatic folders before parallel downloads can claim the same location."""
+    targets = load_targets(path, dest)
+    if app_folder is not None:
+        for job in jobs:
+            if isinstance(job, Recipe) and targets.keys().isdisjoint(job.id_keys()):
+                try:
+                    targets[job.id.casefold()] = target_for_job(job, targets, dest, app_folder, path)
+                except ERRORS:
+                    # The worker resolves unassigned items again and reports the individual error.
+                    continue
+    return targets
 
 
 def run_job(action, recipe, dest, target, on_progress=None, *, prepared=None, defer_download=False,
@@ -301,7 +328,6 @@ def main(argv=None):
     args = parser.parse_args(argv)
     dest = (args.dest or default_destination()).resolve()
     targets_path = args.targets or dest / "targets.json"
-    targets = load_targets(targets_path, dest)
     app_folder = read_destination(app_folder_preference_path()) if args.dest is None else None
     previous_versions = (read_previous_versions(previous_versions_preference_path())
                          if args.dest is None else DEFAULT_PREVIOUS_VERSIONS)
@@ -316,6 +342,7 @@ def main(argv=None):
         print("Recipe\tLocal\tAvailable\tResult\tDetails")
         jobs = [(path, job) for path, job in jobs if not isinstance(job, (Checklist, LocalItem))
                 and (args.action == "verify" or not updates_disabled(job))]
+    targets = batch_targets(targets_path, dest, app_folder, (job for _, job in jobs))
 
     def process(item):
         _, job = item

@@ -79,6 +79,15 @@ def filename(value):
     return value
 
 
+def folder_name(label, fallback):
+    """Keep display casing while making a single Windows folder name."""
+    cleaned = re.sub(r'[\x00-\x1f<>:"/\\|?*]+', "-", label).rstrip(" .")
+    try:
+        return filename(cleaned)
+    except ValueError:
+        return filename(fallback)
+
+
 @dataclass(frozen=True)
 class CompanionActions:
     script: Path | None = None

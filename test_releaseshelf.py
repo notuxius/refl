@@ -26,7 +26,7 @@ import zipfile
 
 from fetch_sources import Recipe, copy_with_progress, open_url, windows_product_version
 from fetch_store import DOWNGRADE_SKIPPED, Result, digest, version_is_newer, write_state
-from releaseshelf import batch_map, default_destination, execute, prepare_fetch
+from releaseshelf import batch_map, batch_targets, default_destination, execute, prepare_fetch, target_for_job
 from shelf_cancel import cancel_scope, publisher_items
 from shelf_running_app import WM_CLOSE, WindowsProcesses, close_running_app
 from shelf_theme import preference_path
@@ -619,10 +619,56 @@ class RelfTest(unittest.TestCase):
         self.assertFalse((self.job / "current").exists())
         self.assertEqual(list(live.parent.iterdir()), [live])
 
-    def test_selected_app_library_keeps_configured_number_of_previous_versions(self):
-        job = Recipe.read(self.recipe_file)
+    def test_default_library_folders_are_safe_and_respect_custom_targets(self):
         library = self.dest.parent / "Software"
-        live = library / job.id / self.recipe["extract"][0]
+        job = Recipe.from_data(dict(self.recipe, category="Tools / Apps", name="Sample:Tool."))
+        folder = library / "Tools - Apps" / "Sample-Tool"
+        target = folder / "{filename}"
+        self.assertEqual(target_for_job(job, {}, self.dest, library), target)
+        self.assertIsNone(target_for_job(job, {}, self.dest))
+        custom = library / "Custom" / "Setup.exe"
+        self.assertEqual(target_for_job(job, {"example.sampletool": custom}, self.dest, library), custom)
+        for other in (target, folder / "other.exe", folder.parent / "{filename}"):
+            with self.assertRaisesRegex(ValueError, "dedicated app folder"):
+                target_for_job(job, {"other": other}, self.dest, library)
+        folder.mkdir(parents=True)
+        (folder / "other.exe").touch()
+        with self.assertRaisesRegex(ValueError, "different app folder"):
+            target_for_job(job, {}, self.dest, library)
+        reserved = Recipe.from_data(dict(self.recipe, category="..", name="CON"))
+        self.assertEqual(target_for_job(reserved, {}, self.dest, library),
+                         library / "Uncategorized" / reserved.id / "{filename}")
+
+    def test_batch_reserves_default_folders_before_downloading(self):
+        library = self.dest.parent / "Software"
+        first = Recipe.from_data(dict(self.recipe, name="A / B"))
+        second = Recipe.from_data(dict(self.recipe, id="second", previous_ids=[], name="A - B"))
+        settings = self.dest / "targets.json"
+        targets = batch_targets(settings, self.dest, library, [first, second])
+        self.assertEqual(target_for_job(first, targets, self.dest, library),
+                         library / "Utilities" / "A - B" / "{filename}")
+        result = execute("fetch", second, self.dest, targets, app_folder=library)
+        self.assertEqual(result.status, "Error")
+        self.assertIn("dedicated app folder", result.detail)
+        self.assertFalse(settings.exists())
+
+    def test_legacy_library_folder_is_reused_only_for_its_published_app(self):
+        library = self.dest.parent / "Software"
+        job = Recipe.from_data(dict(self.recipe, name="Sample Tool"))
+        old = library / job.id / "{filename}"
+        old.parent.mkdir(parents=True)
+        self.assertEqual(target_for_job(job, {}, self.dest, library),
+                         library / "Utilities" / "Sample Tool" / "{filename}")
+        with patch("urllib.request.OpenerDirector.open", side_effect=self.reply):
+            result = execute("fetch", job, self.dest, {job.id: old}, app_folder=library)
+        self.assertEqual(result.status, "Updated", result.detail)
+        self.assertEqual(target_for_job(job, {}, self.dest, library), old)
+        self.assertEqual(execute("verify", job, self.dest, {}, app_folder=library).status, "Verified")
+
+    def test_selected_app_library_keeps_configured_number_of_previous_versions(self):
+        job = Recipe.from_data(dict(self.recipe, name="Sample Tool", category="Files & Storage"))
+        library = self.dest.parent / "Software"
+        live = library / "Files & Storage" / "Sample Tool" / self.recipe["extract"][0]
         releases = self.job / "releases"
         with patch("urllib.request.OpenerDirector.open", side_effect=self.reply):
             for version in ("1.27", "1.28", "1.29", "1.30"):
@@ -656,7 +702,7 @@ class RelfTest(unittest.TestCase):
     def test_zero_retention_clears_downloads_only_after_publication(self):
         job = Recipe.read(self.recipe_file)
         library = self.dest.parent / "My Drive" / "Software"
-        live = library / job.id / self.recipe["extract"][0]
+        live = library / "Utilities" / job.id / self.recipe["extract"][0]
         releases = self.job / "releases"
         with patch("urllib.request.OpenerDirector.open", side_effect=self.reply):
             for version in ("1.27", "1.28"):
@@ -683,10 +729,10 @@ class RelfTest(unittest.TestCase):
                              "Latest")
             self.assertEqual(self.requests.count("/sample-tool.zip"), 3)
 
-    def cli(self, action, *, success=True, batch=None, expected_code=None):
+    def cli(self, action, *, success=True, batch=None, expected_code=None, in_process=False):
         selection = ["--all", "--catalog", str(batch)] if batch else [str(self.recipe_file)]
         args = [str(PROJECT / "relf.py"), action, *selection, "--dest", str(self.dest)]
-        if self.use_http:
+        if self.use_http and not in_process:
             result = subprocess.run([sys.executable, *args], capture_output=True, text=True, timeout=15)
             if expected_code is not None:
                 self.assertEqual(result.returncode, expected_code, result.stdout + result.stderr)
@@ -694,7 +740,7 @@ class RelfTest(unittest.TestCase):
             self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
             return result.stdout + result.stderr
         output = io.StringIO()
-        with (patch("urllib.request.OpenerDirector.open", side_effect=self.reply),
+        with (nullcontext() if self.use_http else patch("urllib.request.OpenerDirector.open", side_effect=self.reply),
               patch.object(sys, "argv", args), redirect_stdout(output), redirect_stderr(output),
               self.assertRaises(SystemExit) as result):
             runpy.run_path(args[0], run_name="__main__")
@@ -1571,8 +1617,9 @@ class RelfTest(unittest.TestCase):
             if path.name == "pending.json":
                 live.write_bytes(installed)
 
+        # The simulated external update must run in the process writing pending.json.
         with patch("fetch_store.write_state", side_effect=external_update_during_publication):
-            self.assertIn(DOWNGRADE_SKIPPED, self.cli("fetch"))
+            self.assertIn(DOWNGRADE_SKIPPED, self.cli("fetch", in_process=True))
         self.assertEqual(live.read_bytes(), installed)
         self.assertEqual(self.manifest.read_bytes(), state)
         self.assertFalse((self.job / "pending.json").exists())

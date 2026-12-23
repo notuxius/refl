@@ -5,11 +5,10 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import tempfile
 
-from fetch_sources import CONFIG_SUFFIXES, Recipe, digest, extract_windows_archive, filename
+from fetch_sources import CONFIG_SUFFIXES, Recipe, digest, extract_windows_archive, folder_name
 from fetch_store import check_link, fetch_lock, read_state, retry_readonly_removal, write_state
 from shelf_message import message
 from shelf_shortcuts import shortcut_path, write_shortcut
@@ -19,15 +18,10 @@ MANIFEST = ".relf-portable.json"
 
 
 def portable_folder(name, item_id):
-    safe_name = re.sub(r'[\x00-\x1f<>:"/\\|?*]+', "-", name).rstrip(" .")
-    try:
-        safe_name = filename(safe_name)
-    except ValueError:
-        safe_name = filename(item_id)
     programs = Path(os.environ["LOCALAPPDATA"]) / "Programs"
     if not programs.is_absolute():
         raise ValueError("Could not locate the current user's Programs folder.")
-    return programs / safe_name
+    return programs / folder_name(name, item_id)
 
 
 def check_path(path):

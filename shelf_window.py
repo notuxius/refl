@@ -28,7 +28,7 @@ from fetch_store import (DOWNGRADE_SKIPPED, FILES_IN_USE, WAITING_FOR_CLOSE, Res
 from recipe_editor import ACTIONS, ACTION_ICONS, RecipeEditor, save_recipe
 from releaseshelf import (DEFAULT_PREVIOUS_VERSIONS, ERRORS, GITHUB_PAUSED, MAX_PARALLEL_ITEMS,
                           UPDATE_RETRY_DELAYS, ChecklistLoadError,
-                          add_recipes_argument, app_folder_preference_path, batch_map, default_destination,
+                          add_recipes_argument, app_folder_preference_path, batch_map, batch_targets, default_destination,
                           destination_preference_path, execute, load_targets, local_result, prepare_fetch,
                           previous_versions_preference_path, read_destination, read_jobs, read_previous_versions,
                           target_for_job, updates_disabled, validate_app_folder)
@@ -376,7 +376,7 @@ def run_batch(events, action, items, dest, targets_path, *, retry_delays=(), app
         return cancel_event.is_set()
 
     try:
-        targets = load_targets(targets_path, dest)
+        targets = batch_targets(targets_path, dest, app_folder, (job for _, job, _ in items))
         if action == "fetch":
             dest.mkdir(parents=True, exist_ok=True)
         for _ in batch_map(action, process, enumerate(items, 1), on_github_pause=github_paused,

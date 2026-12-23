@@ -296,8 +296,8 @@ class DesktopTest(unittest.TestCase):
             self.ui.options.destroy()
             self.ui.app_root = library
             key = self.keys[0]
-            folder = library / self.ui.jobs[key].id
-            folder.mkdir()
+            folder = library / "Uncategorized" / self.ui.jobs[key].id
+            folder.mkdir(parents=True)
             with patch("shelf_window.os.startfile", create=True) as launch:
                 self.right_click_app(key).buttons["Open app folder"].invoke()
                 launch.assert_called_once_with(folder, "opennewwindow")

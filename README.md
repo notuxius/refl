@@ -139,7 +139,9 @@ Set the value to the **actual executable path used by your shortcut**. You can a
 
 To publish to a dedicated app folder with the publisher's original filename, use a target such as `D:\PortableTools\My Tool\{filename}`. Use this form for full-folder archives. Relf publishes the complete package there and **Open app folder** opens that folder.
 
-Choose **Settings → App folder → Browse…** and restart Relf to publish apps without a target mapping into their own folders in a separate library. Existing target mappings still point to the locations specified in `targets.json`. On the next **Get updates**, Relf publishes the working files to the selected app folder.
+Choose **Settings → App folder → Browse…** and restart Relf to use a separate library. On **Get updates**, new apps without a target mapping go into `Category\App Name\` under the selected folder. Relf uses `Uncategorized` for a blank category and the item ID for a blank name. It replaces characters that Windows forbids in folder names with hyphens.
+
+Paths in `targets.json` take priority. Relf also keeps using an existing ID folder directly under the library when the app's saved file record points there. If another app already uses the proposed folder, choose a different name or set an explicit target.
 
 For an ISO download, a target such as `D:\Images\Example {version}.iso` inserts the publisher version into the saved filename. When a new version is saved, Relf removes the previous ISO for that target if its SHA-256 still matches the manifest.
 
@@ -211,7 +213,9 @@ $tests = Start-Job -ArgumentList (Get-Location).Path -ScriptBlock {
 
 Use `Receive-Job $tests -Wait` to read the results. On Windows, `run_tests.py` puts the GUI tests on a private desktop. It accepts standard unittest arguments for targeted runs.
 
-The default suite supplies publisher responses at the HTTP boundary. It exercises the CLI, real filesystem writes, Windows executable metadata and Windows file locking. On a host that permits loopback connections, set `RELEASESHELF_HTTP_TEST=1` to exercise local HTTP and CLI subprocesses.
+The default suite supplies publisher responses at the HTTP boundary. It exercises the CLI, real filesystem writes, Windows executable metadata and Windows file locking.
+
+GitHub Actions runs the full suite before building a release, then runs `python run_tests.py -v test_releaseshelf` with `RELEASESHELF_HTTP_TEST=1` to exercise a local HTTP server and CLI subprocesses. Both runs must pass. The GitHub API fixture runs only in the default suite because it uses an in-process mock.
 
 ## License
 
