@@ -22,8 +22,13 @@ jobs:
       contents: read
     uses: ./.github/workflows/test.yml
 
+  announcement-tests:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/check-announcement.yml
+
   release:
-    needs: tests
+    needs: [tests, announcement-tests]
     runs-on: windows-latest
     outputs:
       announcement: ${{ steps.sign.outputs.announcement }}
@@ -108,31 +113,13 @@ jobs:
     permissions:
       contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Verify public release
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          release="$RUNNER_TEMP/latest-release.json"
-          for delay in 0 2 5; do
-            sleep "$delay"
-            # --fail makes HTTP 403 eligible for retries on this read-only request.
-            curl --fail --silent --show-error --max-time 15 \
-              --retry 3 --retry-all-errors --retry-delay 60 --retry-max-time 240 \
-              --header "Authorization: Bearer $GH_TOKEN" \
-              --header 'Cache-Control: no-cache' --output "$release" \
-              "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest"
-            if jq -e --arg tag "$RELEASE_TAG" '
-              .tag_name == $tag and .draft == false and .prerelease == false and .immutable == true and
-              ([.assets[] | select(.name == "Relf.exe" and .state == "uploaded")] |
-                length == 1 and .[0].size > 0 and
-                (.[0].digest // "" | test("^sha256:[0-9a-fA-F]{64}$")))
-            ' "$release" >/dev/null; then
-              exit 0
-            fi
-          done
-          echo "::error::GitHub does not list $RELEASE_TAG as the latest stable release with a verified Relf.exe asset."
-          exit 1
+        run: bash .github/scripts/verify-release.sh "$RELEASE_TAG"
       - name: Send signed announcement
         shell: bash
         env:

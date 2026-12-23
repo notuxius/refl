@@ -1,0 +1,45 @@
+name: Test release announcements
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: Verify the latest release with the Actions token
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check release metadata and authenticated API quota
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash .github/scripts/verify-release.sh --latest
+          # Anonymous requests have a quota of 60 per hour.
+          awk 'tolower($1) == "x-ratelimit-limit:" {limit=$2+0}
+               END {print "GitHub API quota:", limit; exit !(limit > 60)}' "$RUNNER_TEMP/release-headers"
+
+  retry:
+    name: HTTP 403 (${{ matrix.case }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [recovery, persistent]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the real retry intervals on a loopback server
+        env:
+          PYTHONPATH: .github/tests
+        run: python3 run_tests.py -v test_announcement.RetryTest.test_${{ matrix.case }}

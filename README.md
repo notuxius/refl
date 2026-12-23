@@ -217,7 +217,11 @@ Use `Receive-Job $tests -Wait` to read the results. On Windows, `run_tests.py` p
 
 The default suite supplies publisher responses at the HTTP boundary. It exercises the CLI, real filesystem writes, Windows executable metadata and Windows file locking.
 
-GitHub Actions runs the full suite before building a release, then runs `python run_tests.py -v test_releaseshelf` with `RELEASESHELF_HTTP_TEST=1` to exercise a local HTTP server and CLI subprocesses. Both runs must pass. The GitHub API fixture runs only in the default suite because it uses an in-process mock.
+Before building a release, GitHub Actions runs the full Windows suite followed by `python run_tests.py -v test_releaseshelf` with `RELEASESHELF_HTTP_TEST=1` to exercise a local HTTP server and CLI subprocesses. The GitHub API fixture runs only in the default suite because it uses an in-process mock.
+
+In parallel, **Test release announcements** checks the latest published release with a read-only GitHub token. Two local HTTP servers on GitHub runners simulate three HTTP 403 responses followed by success and four consecutive 403s. Both tests use the announcement script’s actual one-minute retry intervals. All checks must pass before publication.
+
+To run just these three checks, choose **Actions → Test release announcements → Run workflow**. This workflow cannot publish a release or send a notification.
 
 ## License
 
