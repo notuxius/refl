@@ -16,7 +16,9 @@ When a newer release is announced, Relf discards any older update it had ready. 
 
 Once an update download is verified, **Relf update available** appears in the bottom status row. Click it to open the install window, then choose **Update and restart**. Relf keeps your app list and settings and restores the previous executable if the updated window fails to open.
 
-Release notifications use an ordinary public topic on ntfy.sh. Relf accepts announcements signed with the release key, then checks the release on GitHub. To enable notifications for a build, set the GitHub Actions variables `RELF_UPDATE_TOPIC` and `RELF_UPDATE_PUBLIC_KEY`, and put the matching Ed25519 private key in the `RELF_UPDATE_SIGNING_KEY` Actions secret. Store both keys as hex-encoded raw 32-byte keys. Keep the topic and public key stable so previously published builds can verify new announcements. If the **Announce published update** job fails, rerun that job from the release workflow.
+Release notifications use an ordinary public topic on ntfy.sh. Relf accepts announcements signed with the release key, then checks the release on GitHub. To enable notifications for a build, set the GitHub Actions variables `RELF_UPDATE_TOPIC` and `RELF_UPDATE_PUBLIC_KEY`, and put the matching Ed25519 private key in the `RELF_UPDATE_SIGNING_KEY` Actions secret. Store both keys as hex-encoded raw 32-byte keys. Keep the topic and public key stable so previously published builds can verify new announcements.
+
+The **Announce published update** job uses the built-in read-only GitHub token to verify the latest public release. It automatically retries failed lookups, including HTTP 403 responses, up to three times at one-minute intervals. If verification still fails, the job stops before sending a notification. After resolving the issue, rerun only that job.
 
 To run from source, use Python 3.13 or newer. Double-click `relf_ui.pyw` or open PowerShell in this folder and run:
 

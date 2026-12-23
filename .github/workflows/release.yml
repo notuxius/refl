@@ -102,12 +102,38 @@ jobs:
   announce:
     name: Announce published update
     needs: release
-    if: vars.RELF_UPDATE_TOPIC != ''
+    if: vars.RELF_UPDATE_TOPIC != '' && github.event.repository.visibility == 'public'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
+    timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
-      - name: Verify public release and send its version
+      - name: Verify public release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release="$RUNNER_TEMP/latest-release.json"
+          for delay in 0 2 5; do
+            sleep "$delay"
+            # --fail makes HTTP 403 eligible for retries on this read-only request.
+            curl --fail --silent --show-error --max-time 15 \
+              --retry 3 --retry-all-errors --retry-delay 60 --retry-max-time 240 \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              --header 'Cache-Control: no-cache' --output "$release" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest"
+            if jq -e --arg tag "$RELEASE_TAG" '
+              .tag_name == $tag and .draft == false and .prerelease == false and .immutable == true and
+              ([.assets[] | select(.name == "Relf.exe" and .state == "uploaded")] |
+                length == 1 and .[0].size > 0 and
+                (.[0].digest // "" | test("^sha256:[0-9a-fA-F]{64}$")))
+            ' "$release" >/dev/null; then
+              exit 0
+            fi
+          done
+          echo "::error::GitHub does not list $RELEASE_TAG as the latest stable release with a verified Relf.exe asset."
+          exit 1
+      - name: Send signed announcement
         shell: bash
         env:
           RELF_UPDATE_TOPIC: ${{ vars.RELF_UPDATE_TOPIC }}
@@ -117,24 +143,5 @@ jobs:
             echo "::error::The release workflow did not produce a signed announcement."
             exit 1
           fi
-          ready() {
-            curl --fail --silent --show-error --max-time 15 \
-              --header 'Cache-Control: no-cache' \
-              "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" |
-              jq -e --arg tag "$RELEASE_TAG" '
-                .tag_name == $tag and .draft == false and .prerelease == false and .immutable == true and
-                ([.assets[] | select(.name == "Relf.exe" and .state == "uploaded")] |
-                  length == 1 and .[0].size > 0 and
-                  (.[0].digest // "" | test("^sha256:[0-9a-fA-F]{64}$")))
-              ' >/dev/null
-          }
-          for delay in 0 2 5; do
-            sleep "$delay"
-            if ready; then
-              curl --fail --silent --show-error --retry 3 --max-time 15 --output /dev/null \
-                --data-binary "$ANNOUNCEMENT" "https://ntfy.sh/$RELF_UPDATE_TOPIC"
-              exit 0
-            fi
-          done
-          echo "::error::GitHub does not list $RELEASE_TAG as the latest stable release with a verified Relf.exe asset."
-          exit 1
+          curl --fail --silent --show-error --retry 3 --max-time 15 --output /dev/null \
+            --data-binary "$ANNOUNCEMENT" "https://ntfy.sh/$RELF_UPDATE_TOPIC"
