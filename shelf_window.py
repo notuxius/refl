@@ -24,7 +24,7 @@ from companion_buttons import install_and_restore
 from fetch_sources import PORTABLE_ARCHIVES, Recipe, github_wait_seconds
 from fetch_store import (DOWNGRADE_SKIPPED, FILES_IN_USE, WAITING_FOR_CLOSE, Result, apply_published_settings,
                          defer_app_install, file_in_use, is_folder_target, pending_outside_channel, pending_result, read_state,
-                         target_for_version)
+                         stamp, target_for_version)
 from recipe_editor import ACTIONS, ACTION_ICONS, RecipeEditor, save_recipe
 from releaseshelf import (DEFAULT_PREVIOUS_VERSIONS, ERRORS, GITHUB_PAUSED, MAX_PARALLEL_ITEMS,
                           UPDATE_RETRY_DELAYS, ChecklistLoadError,
@@ -76,6 +76,7 @@ SUMMARY_STATUSES = ("Updated", "Cached", "Latest", "Verified", "Applied",
                     "Partially applied", "Update available", "Pending", WAITING_FOR_CLOSE, FILES_IN_USE,
                     DOWNGRADE_SKIPPED, "Repair needed", "Error")
 PUBLICATION_RETRY_MS = 2000
+CATALOG_POLL_MS = 1000
 STATUS_NOTICE_MS = 5000
 COLUMN_WIDTHS = {"Name": 126, "Category": 100, "Local version": 94,
                  "Available version": 115, "Status": 108, "Source": 110}
@@ -415,6 +416,8 @@ class ShelfWindow:
         self.root, self.catalog, self.dest, self.targets = root, catalog, dest, targets
         self.app_root, self.previous_versions = app_folder, previous_versions
         self.jobs, self.results = {}, {}
+        self.catalog_timer = None
+        self.pending_recipes = {}
         self.checked_items = set()
         self.busy = False
         self.exit_confirmation = None
@@ -541,6 +544,7 @@ class ShelfWindow:
         self.refresh_labels()
         self.highlight_view()
         self.reload()
+        self.catalog_timer = root.after(CATALOG_POLL_MS, self.poll_catalog)
         self.update_search_hint()
         self.restore_sidebar()
         width, height = initial_geometry(root, 1120, 680)
@@ -1755,6 +1759,9 @@ class ShelfWindow:
         if self.publication_timer is not None:
             self.root.after_cancel(self.publication_timer)
             self.publication_timer = None
+        if self.catalog_timer is not None:
+            self.root.after_cancel(self.catalog_timer)
+            self.catalog_timer = None
         if self.relf_update_timer is not None:
             self.root.after_cancel(self.relf_update_timer)
             self.relf_update_timer = None
@@ -2687,6 +2694,21 @@ class ShelfWindow:
             return
         self.set_status("Saved {filename}", filename=path.name)
 
+    def poll_catalog(self):
+        self.catalog_timer = self.root.after(CATALOG_POLL_MS, self.poll_catalog)
+        if self.exiting or self.editor is not None or self.operation_in_progress():
+            return
+        # A synced recipe can appear before its contents are complete. Retry failed loads when the file changes.
+        pending = {}
+        for path in self.catalog.glob("*.json"):
+            job = self.jobs.get(str(path))
+            if job is None or isinstance(job, Result):
+                with suppress(OSError):
+                    pending[path] = stamp(path)
+        if any(self.pending_recipes.get(path) != value for path, value in pending.items()):
+            self.reload(keep_results=True)
+        self.pending_recipes = pending
+
     def reload(self, saved=None, *, keep_results=False):
         if self.busy:
             return
@@ -2731,7 +2753,8 @@ class ShelfWindow:
                 or (view == "disabled" and not any(updates_disabled(job) for job in jobs.values()))):
             self.view.set("all")
         self.refresh_view(preferred=saved or next(iter(previous), None))
-        self.set_status("Ready" if paths else "No items yet")
+        if not keep_results or not old_jobs or not jobs:
+            self.set_status("Ready" if paths else "No items yet")
         self.schedule_pending_updates()
 
     def schedule_pending_updates(self):

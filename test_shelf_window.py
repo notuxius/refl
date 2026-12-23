@@ -4739,6 +4739,69 @@ class DesktopTest(unittest.TestCase):
                 self.wait_until_idle()
         self.assertEqual([self.ui.results[key].status for key in self.keys], ["Updated", "Updated"])
 
+    def poll_catalog_now(self):
+        self.root.after_cancel(self.ui.catalog_timer)
+        self.ui.poll_catalog()
+
+    def test_external_additions_reload_after_work_and_keep_the_current_view(self):
+        ui = self.ui
+        selected = self.keys[1]
+        ui.search.set("beta")
+        page = GatedPage()
+        with patch("fetch_sources.read_page", page), patch("fetch_sources.open_url", side_effect=download_fixture):
+            ui.all_buttons["fetch"].invoke()
+            try:
+                self.wait_for(page.entered.is_set)
+                for name in ("beta-extra", "gamma"):
+                    (ui.catalog / f"{name}.json").write_text(json.dumps({
+                        "id": name, "category": "Hardware", "github": f"org/{name}", "asset_pattern": "*.zip",
+                    }))
+                self.poll_catalog_now()
+                self.assertEqual(tuple(ui.jobs), self.keys)
+            finally:
+                page.resume.set()
+                self.wait_until_idle()
+        summary = ui.status.get()
+        self.wait_for(lambda: ui.view_counts["all"].get() == "4")
+        self.assertEqual(ui.category_list.set("category:Hardware", "count"), "2")
+        self.assertEqual(ui.search.get(), "beta")
+        self.assertCountEqual(ui.tree.get_children(), (selected, str(ui.catalog / "beta-extra.json")))
+        self.assertEqual(ui.tree.selection(), (selected,))
+        self.assertEqual(ui.results[selected].status, "Updated")
+        self.assertEqual(ui.status.get(), summary)
+
+    def test_first_external_recipe_is_detected_when_the_file_finishes_writing(self):
+        ui = self.ui
+        for key in self.keys:
+            Path(key).unlink()
+        ui.catalog.rmdir()
+        ui.reload()
+        self.assertEqual(ui.status.get(), "No items yet")
+        ui.catalog.mkdir()
+        path = ui.catalog / "tool.json"
+        path.write_text("{")
+        self.wait_for(lambda: str(path) in ui.jobs)
+        path.write_text(json.dumps({"id": "tool", "github": "org/tool", "asset_pattern": "*.zip"}))
+        self.wait_for(lambda: ui.tree.get_children() == (str(path),))
+        self.assertEqual(ui.status.get(), "Ready")
+        self.assertEqual(ui.view_counts["attention"].get(), "0")
+
+    def test_automatic_reload_waits_for_the_editor_and_skips_unchanged_lists(self):
+        ui = self.ui
+        editor = self.edit_selected()
+        editor.fields["name"].set("Unsaved")
+        path = ui.catalog / "local.json"
+        path.write_text(json.dumps({"id": "local", "local_path": "."}))
+        with patch.object(ui, "reload", wraps=ui.reload) as reload_list:
+            self.poll_catalog_now()
+            reload_list.assert_not_called()
+            self.assertEqual(editor.fields["name"].get(), "Unsaved")
+            editor.destroy()
+            self.poll_catalog_now()
+            self.assertEqual(ui.view_counts["local"].get(), "1")
+            self.poll_catalog_now()
+            reload_list.assert_called_once()
+
     def test_saving_one_recipe_repaints_only_its_row(self):
         path = Path(self.keys[1])
         data = json.loads(path.read_bytes())

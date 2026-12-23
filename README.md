@@ -28,7 +28,9 @@ Open **Checklist** in the sidebar to see local setup adjustments by name and sta
 
 Directly below **Tracked**, **Local only** lists saved files and folders, including entries whose path is missing. Right-click a downloadable app and choose **Disable updates** to pause publisher checks and downloads. The app appears in **Disabled**, where you can right-click it and choose **Enable updates** to resume. The choice is saved in the recipe and applies to the desktop app and CLI. Offline file verification stays available.
 
-Under **Categories** in the sidebar, select a category to see its items. Each count shows how many items belong to that category. The list updates when you save an item or reload the app list. In the collapsed sidebar, click the Categories icon to hide or show the category icons. Hover over a category icon to see its name, or click it to filter the app list. When the icons overflow, use the arrows above and below them to scroll.
+Relf automatically refreshes the app list when a new recipe appears in the `recipes` folder, including through file sync. If you're editing an item or an operation is running, the refresh waits until you finish. Your current search, selection and update results stay in place.
+
+Under **Categories** in the sidebar, select a category to see its items. Each count shows how many items belong to that category. In the collapsed sidebar, click the Categories icon to hide or show the category icons. Hover over a category icon to see its name, or click it to filter the app list. When the icons overflow, use the arrows above and below them to scroll.
 
 Right-click an app and choose **Move to category…** to select an existing category or type a new one. Clear the field to move the app to **Uncategorized**. Right-click a sidebar category and choose **Rename category…** to change its name for every app in it, including apps hidden by search. Press **Shift+F10** on a selected app or category to open the same menu from the keyboard.
 
