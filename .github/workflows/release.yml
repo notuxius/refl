@@ -104,6 +104,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$env:RELEASE_TAG" "dist/Relf.exe" --verify-tag --notes-file (Join-Path $env:RUNNER_TEMP 'relf-release-notes.md') --title "Relf $env:RELEASE_TAG"
 
+  # GITHUB_TOKEN publications do not emit a second Actions run for release: published.
+  post-publication:
+    needs: release
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test.yml
+    with:
+      published_tag: ${{ inputs.tag || github.ref_name }}
+
+  post-publication-announcements:
+    needs: release
+    permissions:
+      contents: read
+    uses: ./.github/workflows/check-announcement.yml
+    with:
+      published_tag: ${{ inputs.tag || github.ref_name }}
+
   announce:
     name: Announce published update
     needs: release

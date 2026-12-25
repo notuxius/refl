@@ -2,7 +2,14 @@ name: Test release announcements
 
 on:
   workflow_call:
+    inputs:
+      published_tag:
+        type: string
   workflow_dispatch:
+    inputs:
+      published_tag:
+        description: Expected latest tag to verify, including the executable
+        type: string
   release:
     types: [published]
 
@@ -21,8 +28,14 @@ jobs:
       - name: Check release metadata and authenticated API quota
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_TAG: ${{ inputs.published_tag || github.event.release.tag_name || '--latest' }}
         run: |
-          bash .github/scripts/verify-release.sh --latest
+          bash .github/scripts/verify-release.sh "$EXPECTED_TAG"
+          if [[ "$EXPECTED_TAG" != --latest ]]; then
+            digest=$(jq -r '.assets[] | select(.name == "Relf.exe") | .digest' "$RUNNER_TEMP/latest-release.json")
+            gh release download "$EXPECTED_TAG" --pattern Relf.exe --dir "$RUNNER_TEMP"
+            echo "${digest#sha256:}  $RUNNER_TEMP/Relf.exe" | sha256sum --check
+          fi
           # Anonymous requests have a quota of 60 per hour.
           awk 'tolower($1) == "x-ratelimit-limit:" {limit=$2+0}
                END {print "GitHub API quota:", limit; exit !(limit > 60)}' "$RUNNER_TEMP/release-headers"
