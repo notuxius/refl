@@ -29,7 +29,6 @@ from shelf_message import error_detail, message
 ERRORS = (OSError, ValueError, LookupError, TypeError, AttributeError, re.error,
           zipfile.BadZipFile, HTTPException, RuntimeError)
 APP_DIR = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
-DEFAULT_CATALOG = APP_DIR / "recipes"
 START_PARALLEL_ITEMS = 3
 MAX_PARALLEL_ITEMS = 6
 UPDATE_RETRY_DELAYS = (1, 2, 4)
@@ -311,8 +310,19 @@ def exit_code(action, result, batch):
     return 0
 
 
+def default_catalog():
+    setting = APP_DIR / "app-list.txt"
+    try:
+        folder = Path(setting.read_text(encoding="utf-8-sig").strip())
+    except FileNotFoundError:
+        return APP_DIR / "recipes"
+    if not folder.is_absolute() or not folder.is_dir():
+        raise ValueError(f"Use the absolute path of an existing app list folder in {setting}. Got {folder}")
+    return folder
+
+
 def add_recipes_argument(parser):
-    parser.add_argument("--recipes", type=Path, default=DEFAULT_CATALOG, help="folder containing recipe files")
+    parser.add_argument("--recipes", type=Path, help="folder containing recipe files")
     parser.add_argument("--catalog", dest="recipes", type=Path, help=argparse.SUPPRESS)
 
 
@@ -333,9 +343,13 @@ def main(argv=None):
                          if args.dest is None else DEFAULT_PREVIOUS_VERSIONS)
     if app_folder is not None:
         app_folder = validate_app_folder(app_folder.resolve(), dest)
-    paths = sorted(args.recipes.glob("*.json")) if args.all else [args.recipe]
-    if not paths:
-        raise ValueError(f"No JSON recipes in {args.recipes}")
+    if args.all:
+        catalog = args.recipes or default_catalog()
+        paths = sorted(catalog.glob("*.json"))
+        if not paths:
+            raise ValueError(f"No JSON recipes in {catalog}")
+    else:
+        paths = [args.recipe]
     jobs = read_jobs(paths)
     codes = []
     if args.all:

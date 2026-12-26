@@ -28,10 +28,10 @@ from fetch_store import (DOWNGRADE_SKIPPED, FILES_IN_USE, WAITING_FOR_CLOSE, Res
 from recipe_editor import ACTIONS, ACTION_ICONS, RecipeEditor, save_recipe
 from releaseshelf import (DEFAULT_PREVIOUS_VERSIONS, ERRORS, GITHUB_PAUSED, MAX_PARALLEL_ITEMS,
                           UPDATE_RETRY_DELAYS, ChecklistLoadError,
-                          add_recipes_argument, app_folder_preference_path, batch_map, batch_targets, default_destination,
-                          destination_preference_path, execute, load_targets, local_result, prepare_fetch,
-                          previous_versions_preference_path, read_destination, read_jobs, read_previous_versions,
-                          target_for_job, updates_disabled, validate_app_folder)
+                          add_recipes_argument, app_folder_preference_path, batch_map, batch_targets, default_catalog,
+                          default_destination, destination_preference_path, execute, load_targets, local_result,
+                          prepare_fetch, previous_versions_preference_path, read_destination, read_jobs,
+                          read_previous_versions, target_for_job, updates_disabled, validate_app_folder)
 from shelf_app_icons import ICON_SIZE, cache_store_logo, fetch_store_logo, run_icon_loader, store_product_id
 from shelf_cancel import JobCanceled
 from shelf_categories import MOVE, RENAME, CategoryDialog, change_category
@@ -3357,6 +3357,7 @@ def main():
     parser.add_argument("--dest", type=Path)
     parser.add_argument("--targets", type=Path)
     args = parser.parse_args()
+    catalog = (args.recipes or default_catalog()).resolve()
     dest = (args.dest or default_destination()).resolve()
     app_folder = read_destination(app_folder_preference_path()) if args.dest is None else None
     previous_versions = (read_previous_versions(previous_versions_preference_path())
@@ -3367,7 +3368,7 @@ def main():
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Relf.Desktop")
     root = tk.Tk()
     stage_window(root)
-    window = ShelfWindow(root, args.recipes.resolve(), dest, args.targets or dest / "targets.json",
+    window = ShelfWindow(root, catalog, dest, args.targets or dest / "targets.json",
                          app_folder=app_folder, previous_versions=previous_versions)
     map_staged_window(root, zoomed=window.window_maximized, prepare_maximize=True)
     show_window(root)

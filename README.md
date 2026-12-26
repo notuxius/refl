@@ -10,6 +10,8 @@ Batch checks and downloads start with up to three items at a time. Relf adds slo
 
 Download `Relf.exe` from the [latest GitHub release](https://github.com/notuxius/refl/releases/latest). Place it in a writable folder and double-click it. The executable includes Python. Saving your first item creates a `recipes` folder beside it. Keep that folder when replacing the EXE.
 
+To share an app list, put a file named `app-list.txt` beside the second copy of `Relf.exe` or in the source folder. Write the full path to the existing `recipes` folder on one line without quotes. Restart Relf. Both copies now read and edit the same files. The desktop app and CLI accept `--recipes PATH` to override this setting for one run. If the shared folder is unavailable, Relf reports an error. Remove `app-list.txt` to use the local list again.
+
 The Windows executable checks GitHub for Relf updates when it opens and every 24 hours while it stays open. Builds with release notifications also check GitHub when a release is announced over ntfy or when the connection to ntfy returns after an interruption. Click the refresh icon beside the version number in the bottom status row or choose **More → Check for Relf updates** to check manually. The icon spins during manual and automatic checks, including any update download and verification.
 
 When a newer release is announced, Relf discards any older update it had ready. If GitHub still lists the previous release or the announced update fails to download or verify, Relf retries about once a minute. If GitHub rate-limits a check, Relf can still use the last checked release if it’s newer than the installed version and at least as new as any release announcement it’s waiting for.

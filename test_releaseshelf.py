@@ -26,7 +26,8 @@ import zipfile
 
 from fetch_sources import Recipe, copy_with_progress, open_url, windows_product_version
 from fetch_store import DOWNGRADE_SKIPPED, Result, digest, version_is_newer, write_state
-from releaseshelf import batch_map, batch_targets, default_destination, execute, prepare_fetch, target_for_job
+from releaseshelf import (batch_map, batch_targets, default_catalog, default_destination, execute, main,
+                          prepare_fetch, target_for_job)
 from shelf_cancel import cancel_scope, publisher_items
 from shelf_running_app import WM_CLOSE, WindowsProcesses, close_running_app
 from shelf_theme import preference_path
@@ -176,6 +177,26 @@ class RelfTest(unittest.TestCase):
                     self.assertEqual(default_destination(), downloads / name)
                 (home / "ReleaseShelf").mkdir()
                 self.assertEqual(preference_path(), home / "ReleaseShelf" / "appearance.txt")
+
+    def test_shared_app_list_and_explicit_overrides(self):
+        base = Path(self.temp.name)
+        shared = base / "My Drive" / "recipes"
+        shared.mkdir(parents=True)
+        (shared / "local.json").write_text(json.dumps({"id": "local", "local_path": "."}))
+        setting = base / "app-list.txt"
+        args = ["verify", "--all", "--dest", str(self.dest)]
+        with patch("releaseshelf.APP_DIR", base), redirect_stdout(io.StringIO()):
+            self.assertEqual(default_catalog(), base / "recipes")
+            setting.write_text(str(shared) + "\n", encoding="utf-8-sig")
+            self.assertEqual(default_catalog(), shared)
+            self.assertEqual(main(args), 0)
+            for invalid in ("", "relative", str(base / "missing")):
+                setting.write_text(invalid, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "app-list.txt"):
+                    main(args)
+            for flag in ("--recipes", "--catalog"):
+                self.assertEqual(main([*args, flag, str(shared)]), 0)
+            self.assertFalse((base / "recipes").exists())
 
     def test_configured_destination_overrides_legacy_folder(self):
         with tempfile.TemporaryDirectory() as temp:
