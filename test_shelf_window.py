@@ -5574,9 +5574,11 @@ class DesktopTest(unittest.TestCase):
             dialog.destroy()
 
             self.ui.check_relf_updates(manual=False)
-            self.assertFalse(notice.winfo_manager())
-            self.wait_for(notice.winfo_ismapped)
+            self.assertTrue(notice.winfo_ismapped())
+            self.assertTrue(notice.instate(["!disabled"]))
             notice.invoke()
+            self.assertIsNone(self.ui.relf_dialog)
+            self.wait_for(lambda: not self.ui.relf_checking)
             dialog = self.ui.relf_dialog
             self.assertIsNotNone(dialog)
             self.assertEqual(dialog.heading.cget("text"), "Last checked release: v1.0.0")
@@ -5817,13 +5819,22 @@ class DesktopTest(unittest.TestCase):
             self.assertFalse(self.ui.relf_announcements.empty())
 
             self.ui.busy = False
-            self.wait_for(lambda: self.ui.relf_update_button.winfo_manager() == "grid")
+            notice = self.ui.relf_update_button
+            self.wait_for(lambda: notice.winfo_manager() == "grid")
             notify(release.version)
             self.wait_for(self.ui.relf_announcements.empty)
             self.assertEqual(check.call_count, 2)
 
             notify(None)
+            self.root.after_cancel(self.ui.relf_check_timer)
+            self.ui.poll_relf_announcements()
+            self.assertTrue(self.ui.relf_checking)
+            self.assertEqual(notice.winfo_manager(), "grid")
+            self.assertTrue(notice.instate(["!disabled"]))
             self.wait_for(lambda: check.call_count == 3 and not self.ui.relf_checking)
+            self.assertEqual(notice.winfo_manager(), "grid")
+            self.assertTrue(notice.instate(["!disabled"]))
+            self.assertIsNone(self.ui.relf_dialog)
             download.assert_called_once()
             self.assertEqual(self.ui.relf_pending, (release, stage))
             close_event = tk.Event()

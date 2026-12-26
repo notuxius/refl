@@ -1510,14 +1510,12 @@ class ShelfWindow:
                 self.set_status("Checking for Relf updates…")
             self.relf_check_warning = ""
             self.relf_checking = True
-            if not manual:
-                self.relf_update_button.grid_remove()
-            self.controls()
             self.relf_refresh_active = True
             if self.relf_refresh_timer is None:
                 self.advance_relf_refresh_icon()
             self.run_relf_update_task(check_for_update,
                                       lambda latest, error: self.finish_relf_check(executable, latest, error))
+        self.controls()
 
     def relf_refresh_tooltip(self, _x, _y):
         return tr(RELF_UPDATE_RATE_LIMIT_NOTICE if self.relf_rate_limited else CHECK_RELF_UPDATES)
@@ -1587,7 +1585,11 @@ class ShelfWindow:
         self.finish_relf_checking()
 
     def open_relf_install_dialog(self):
-        if self.busy or self.relf_checking or self.relf_dialog is not None or self.relf_pending is None:
+        if self.busy or self.relf_dialog is not None or self.relf_pending is None:
+            return
+        if self.relf_checking:
+            # Join the background check in case it replaces the ready update.
+            self.check_relf_updates()
             return
         self.show_relf_check_result(ready=True)
 
@@ -3058,7 +3060,7 @@ class ShelfWindow:
         self.more_menu.buttons[CHECK_RELF_UPDATES].configure(state=idle_state)
         update_state = "disabled" if self.relf_checking else idle_state
         self.relf_refresh_button.configure(state="disabled" if self.relf_dialog is not None else update_state)
-        self.relf_update_button.configure(state=update_state)
+        self.relf_update_button.configure(state="disabled" if self.relf_check_manual else idle_state)
         self.more_button.configure(state="normal" if self.bulk_action == "verify" else idle_state)
         self.more_menu.sync_arrow()
         self.add_button.configure(state=idle_state)
