@@ -273,6 +273,17 @@ def display_app_version(version):
     return re.sub(r"^[vV](?=[0-9])", "", str(version))
 
 
+def file_stamp(path):
+    with suppress(OSError):
+        return stamp(path)
+
+
+def version_stamp(job, dest):
+    with suppress(OSError, ValueError):
+        root = job.cache_root(dest)
+        return root, file_stamp(root / "current.json"), file_stamp(root / "pending.json")
+
+
 def initial_result(job, dest, checklist_history):
     if isinstance(job, Result):
         return job
@@ -417,7 +428,8 @@ class ShelfWindow:
         self.app_root, self.previous_versions = app_folder, previous_versions
         self.jobs, self.results = {}, {}
         self.catalog_timer = None
-        self.pending_recipes = {}
+        self.recipe_stamps = {}
+        self.version_stamps = {}
         self.checked_items = set()
         self.busy = False
         self.exit_confirmation = None
@@ -2399,6 +2411,7 @@ class ShelfWindow:
             for path, keys, closed, error, deferred in outcomes:
                 for key, result in deferred.items():
                     self.results[key] = result
+                    self.version_stamps[key] = version_stamp(self.jobs[key], self.dest)
                     self.paint(key)
                     refresh = True
                 if self.app_menu_key in keys:
@@ -2694,28 +2707,31 @@ class ShelfWindow:
             return
         self.set_status("Saved {filename}", filename=path.name)
 
+    def recipe_files(self):
+        return {path: file_stamp(path) for path in self.catalog.glob("*.json")}
+
     def poll_catalog(self):
         self.catalog_timer = self.root.after(CATALOG_POLL_MS, self.poll_catalog)
         if self.exiting or self.editor is not None or self.operation_in_progress():
             return
-        # A synced recipe can appear before its contents are complete. Retry failed loads when the file changes.
-        pending = {}
-        for path in self.catalog.glob("*.json"):
-            job = self.jobs.get(str(path))
-            if job is None or isinstance(job, Result):
-                with suppress(OSError):
-                    pending[path] = stamp(path)
-        if any(self.pending_recipes.get(path) != value for path, value in pending.items()):
+        if self.recipe_files() != self.recipe_stamps:
             self.reload(keep_results=True)
-        self.pending_recipes = pending
+        else:
+            self.refresh_list(self.jobs, keep_results=True)
 
     def reload(self, saved=None, *, keep_results=False):
         if self.busy:
             return
-        paths = sorted(self.catalog.glob("*.json"))
-        jobs = {str(path): job for path, job in read_jobs(paths)}
-        if keep_results and saved is None and jobs == self.jobs:
+        self.recipe_stamps = self.recipe_files()
+        jobs = {str(path): job for path, job in read_jobs(sorted(self.recipe_stamps))}
+        self.refresh_list(jobs, saved, keep_results=keep_results)
+
+    def refresh_list(self, jobs, saved=None, *, keep_results):
+        versions = {key: version_stamp(job, self.dest) for key, job in jobs.items() if isinstance(job, Recipe)}
+        if keep_results and saved is None and jobs == self.jobs and versions == self.version_stamps:
             return
+        changed = {key for key, value in versions.items() if self.version_stamps.get(key) != value}
+        self.version_stamps = versions
         previous = self.tree.selection()
         old_jobs, old_results = self.jobs, self.results
         removed = old_jobs.keys() - jobs.keys()
@@ -2728,20 +2744,20 @@ class ShelfWindow:
         self.results = {}
         for key, job in self.jobs.items():
             previous_job = old_jobs.get(key)
-            if (keep_results and isinstance(previous_job, Recipe) and isinstance(job, Recipe)
-                    and (previous_job == job or (
-                        previous_job.previous_ids == job.previous_ids
-                        and previous_job.fingerprint() == job.fingerprint()
-                        and previous_job.release_channel == job.release_channel
-                        and previous_job.apply_custom_settings == job.apply_custom_settings
-                        and previous_job.settings_files == job.settings_files))):
+            if (keep_results and key not in changed and (previous_job == job or (
+                    isinstance(previous_job, Recipe) and isinstance(job, Recipe)
+                    and previous_job.previous_ids == job.previous_ids
+                    and previous_job.fingerprint() == job.fingerprint()
+                    and previous_job.release_channel == job.release_channel
+                    and previous_job.apply_custom_settings == job.apply_custom_settings
+                    and previous_job.settings_files == job.settings_files))):
                 self.results[key] = old_results[key]
             else:
                 self.results[key] = initial_result(job, self.dest, self.checklist_history)
         for key, job in self.jobs.items():
             if key not in old_jobs:
                 self.tree.insert("", "end", iid=key)
-            if not keep_results or old_jobs.get(key) != job:
+            if not keep_results or key in changed or old_jobs.get(key) != job:
                 self.invalidate_app_icon(key)
             if old_jobs.get(key) != job or old_results.get(key) != self.results[key]:
                 self.paint(key)
@@ -2754,7 +2770,7 @@ class ShelfWindow:
             self.view.set("all")
         self.refresh_view(preferred=saved or next(iter(previous), None))
         if not keep_results or not old_jobs or not jobs:
-            self.set_status("Ready" if paths else "No items yet")
+            self.set_status("Ready" if jobs else "No items yet")
         self.schedule_pending_updates()
 
     def schedule_pending_updates(self):
@@ -3208,10 +3224,14 @@ class ShelfWindow:
                         detail = message("{name} · {error}", name=self.name(key),
                                          error=result.detail or message(result.display_status))
                         self.finish_close_confirmation(issue=message("Could not finish: {error}", error=detail))
-                    if action in ("fetch", "resume") and result.status in ("Updated", "Cached", "Pending"):
-                        self.invalidate_app_icon(key)
-                        if self.show_app_icons.get():
-                            self.set_app_icon(key)
+                    if action in ("fetch", "resume") and result.status in (
+                            "Updated", "Cached", "Pending", "Latest", DOWNGRADE_SKIPPED):
+                        # Even an up-to-date fetch can rewrite the saved release history.
+                        self.version_stamps[key] = version_stamp(self.jobs[key], self.dest)
+                        if result.status in ("Updated", "Cached", "Pending"):
+                            self.invalidate_app_icon(key)
+                            if self.show_app_icons.get():
+                                self.set_app_icon(key)
                 self.paint(key)
                 view_changed = True
             elif event == "choose_launcher":

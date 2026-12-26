@@ -4802,6 +4802,112 @@ class DesktopTest(unittest.TestCase):
             self.poll_catalog_now()
             reload_list.assert_called_once()
 
+    def test_external_recipe_edits_refresh_the_source_and_keep_unaffected_results(self):
+        ui = self.ui
+        first, second = self.keys
+        ui.tree.selection_set(second)
+        with (patch("fetch_sources.read_page", return_value="1"),
+              patch("fetch_sources.open_url", side_effect=download_fixture)):
+            self.click(ui.all_buttons["fetch"])
+        self.poll_catalog_now()
+        self.assertEqual(ui.results[first].status, "Updated")
+        path = Path(first)
+        data = json.loads(path.read_bytes())
+        data.update(name="Alpha Tool", category="Hardware")
+        path.write_text(json.dumps(data))
+        self.poll_catalog_now()
+        self.assertEqual(ui.tree.set(first, "Name"), "Alpha Tool")
+        self.assertEqual(ui.category_list.set("category:Hardware", "count"), "1")
+        self.assertEqual(ui.results[first].status, "Updated")
+
+        path.write_text(json.dumps({"id": "alpha", "github": "org/tool", "asset_pattern": "*.zip"}))
+        self.poll_catalog_now()
+        self.assertEqual(ui.tree.set(first, "Source"), "github.com")
+        self.assertEqual(ui.results[first].status, "Unknown")
+        self.assertEqual(ui.tree.set(first, "Local version"), "1")
+        self.assertEqual(ui.results[second].status, "Updated")
+        self.assertEqual(ui.tree.selection(), (second,))
+        path.unlink()
+        self.poll_catalog_now()
+        self.assertEqual(ui.tree.get_children(), (second,))
+
+    def test_external_saved_versions_refresh_only_the_changed_row(self):
+        ui = self.ui
+        key, other = self.keys
+        root = self.dest / "alpha"
+        root.mkdir(parents=True)
+        current, pending = root / "current.json", root / "pending.json"
+        state = {"version": "1.5.3", "release": "a" * 32, "sha256": {}}
+        ui.tree.selection_set(other)
+        current.write_text(json.dumps(state))
+        with patch("shelf_window.read_jobs") as read_jobs, patch.object(ui, "paint", wraps=ui.paint) as paint:
+            self.wait_for(lambda: ui.tree.set(key, "Local version") == "1.5.3")
+            self.poll_catalog_now()
+            read_jobs.assert_not_called()
+            paint.assert_called_once_with(key)
+        self.assertEqual(ui.tree.selection(), (other,))
+        pending.write_text(json.dumps({**state, "version": "1.5.4.2"}))
+        self.poll_catalog_now()
+        self.assertEqual(ui.tree.set(key, "Available version"), "1.5.4.2")
+        self.assertEqual(ui.tree.set(key, "Status"), "Pending")
+        self.assertEqual(ui.view_counts["updates"].get(), "1")
+        pending.replace(current)
+        self.poll_catalog_now()
+        self.assertEqual(ui.tree.set(key, "Local version"), "1.5.4.2")
+        self.assertEqual(ui.tree.set(key, "Available version"), "—")
+        self.assertEqual(ui.view_counts["updates"].get(), "0")
+        current.unlink()
+        self.poll_catalog_now()
+        self.assertEqual(ui.tree.set(key, "Local version"), "—")
+
+    def test_automatic_refresh_keeps_latest_after_pruning_saved_history(self):
+        ui = self.ui
+        key = self.keys[0]
+        current = self.dest / "alpha" / "current.json"
+        with (patch("fetch_sources.read_page", return_value="1"),
+              patch("fetch_sources.open_url", side_effect=download_fixture)):
+            self.click(ui.all_buttons["fetch"])
+            state = json.loads(current.read_bytes())
+            state["history"] = [{"version": "0", "release": "b" * 32}]
+            current.write_text(json.dumps(state))
+            self.poll_catalog_now()
+            ui.previous_versions = 0
+            self.click(ui.all_buttons["fetch"])
+        self.assertEqual(json.loads(current.read_bytes())["history"], [])
+        self.poll_catalog_now()
+        self.assertEqual(ui.results[key].status, "Latest")
+
+    def test_external_version_saved_during_a_failed_update_is_still_detected(self):
+        key = self.keys[0]
+
+        def offline(*args, **kwargs):
+            current = self.dest / "alpha" / "current.json"
+            current.write_text(json.dumps({"version": "2", "release": "a" * 32, "sha256": {}}))
+            raise OSError("Offline")
+
+        with patch("fetch_sources.read_page", side_effect=offline):
+            self.ui.start("fetch", key=key)
+            self.wait_until_idle()
+        self.poll_catalog_now()
+        self.assertEqual(self.ui.tree.set(key, "Local version"), "2")
+
+    def test_recipe_and_saved_version_changes_wait_for_the_editor(self):
+        ui = self.ui
+        key = self.keys[0]
+        editor = self.edit_selected()
+        path = Path(key)
+        data = json.loads(path.read_bytes())
+        path.write_text(json.dumps({**data, "name": "Renamed"}))
+        root = self.dest / "alpha"
+        root.mkdir(parents=True)
+        (root / "current.json").write_text(json.dumps({"version": "2", "release": "b" * 32, "sha256": {}}))
+        self.poll_catalog_now()
+        self.assertEqual(ui.results[key].local, "-")
+        editor.destroy()
+        self.poll_catalog_now()
+        self.assertEqual(ui.tree.set(key, "Name"), "Renamed")
+        self.assertEqual(ui.tree.set(key, "Local version"), "2")
+
     def test_saving_one_recipe_repaints_only_its_row(self):
         path = Path(self.keys[1])
         data = json.loads(path.read_bytes())
