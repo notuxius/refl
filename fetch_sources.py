@@ -11,6 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 import zipfile
+from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -439,6 +440,8 @@ class Recipe:
     icon_exe: Path | None = None
     release_channel: str = "stable"
     winget: str = ""
+    working_files: tuple = ()
+    working_folder: str = ""
 
     @classmethod
     def read(cls, path):
@@ -456,6 +459,17 @@ class Recipe:
         if not isinstance(members, list):
             raise ValueError("extract must be a list of ZIP member filenames")
         names = tuple(filename(item) for item in members)
+        working = data.get("working_files", [])
+        if not isinstance(working, list) or not all(isinstance(p, str) for p in working):
+            raise ValueError("working_files must list relative ZIP member paths")
+        working = tuple("/".join(filename(part) for part in p.replace("\\", "/").split("/")) for p in working)
+        if working and names:
+            raise ValueError("Choose either working_files or extract")
+        if len({name.casefold() for name in working}) != len(working):
+            raise ValueError("Duplicate working filenames")
+        working_folder = filename(data["working_folder"]) if "working_folder" in data else ""
+        if working_folder and not working:
+            raise ValueError("working_folder requires working_files")
         apply_settings = data.get("apply_custom_settings", False)
         if not isinstance(apply_settings, bool):
             raise ValueError("apply_custom_settings must be true or false")
@@ -482,7 +496,8 @@ class Recipe:
             raise ValueError("product_version and publish_exe must name the same executable")
         if product and product not in names:
             raise ValueError("product_version must name one of the extracted files")
-        if shortcut and not (publish_exe or (names and names[0].lower().endswith(".exe"))):
+        launchers = names or working
+        if shortcut and not (publish_exe or (launchers and launchers[0].lower().endswith(".exe"))):
             raise ValueError("A Start menu shortcut requires a published executable")
         checksum = sha256(data["sha256"]) if "sha256" in data else None
         github = data.get("github", "")
@@ -582,7 +597,7 @@ class Recipe:
                    download_resolver=resolver, extract_folder=extract_folder, shortcut=shortcut,
                    apply_custom_settings=apply_settings, settings_files=settings, updates_disabled=updates_disabled,
                    direct_version=direct_version, companions=companions, iso_mirror=iso_mirror,
-                   release_channel=release_channel, winget=winget,
+                   release_channel=release_channel, winget=winget, working_files=working, working_folder=working_folder,
                    running_exe=running_executable(data),
                    icon_exe=configured_executable(data.get("icon_exe", ""), "Enter the full path to the icon EXE file."),
                    companion_dir=path.parent / "companions" / path.stem if path is not None else None, **metadata)
@@ -623,7 +638,7 @@ class Recipe:
         fields["id"] = self.id if recipe_id is None else recipe_id
         fields.update({key: getattr(self, key) for key in
                        ("github", "asset_pattern", "checksum", "sha256_pattern", "download_resolver", "extract_folder",
-                        "direct_version", "winget")
+                        "direct_version", "winget", "working_files", "working_folder")
                        if getattr(self, key)})
         if self.publish_exe:
             fields["publish_exe"] = self.publish_exe
@@ -805,7 +820,7 @@ class Recipe:
                        product_version=self.product_version.replace("{version}", version))
 
     def expected_files(self, archive):
-        return [archive, *["files/" + name for name in self.extract]]
+        return [archive, *["files/" + name for name in self.extract or self.working_files]]
 
     def primary(self, archive):
         if self.publish_exe:
@@ -1043,26 +1058,31 @@ def stage_release(recipe, release, folder):
         for name in recipe.extract:
             if not (extracted / name).is_file():
                 raise ValueError(message("Missing archive member: {name}", name=name))
-    elif recipe.extract or archive.suffix.lower() == ".zip":
+    elif recipe.extract or recipe.working_files or archive.suffix.lower() == ".zip":
+        prefix = ""
+        if recipe.working_folder:
+            prefix = filename(recipe.working_folder.replace("{version}", release.version.removeprefix("v"))) + "/"
+        selected = {prefix + name: folder / "files" / name for name in recipe.extract or recipe.working_files}
         with zipfile.ZipFile(archive) as package:
+            entries = Counter(package.namelist())
+            for member, destination in selected.items():
+                if entries[member] != 1:
+                    raise ValueError(message("Expected exactly one ZIP member named {file}", file=member))
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with package.open(member) as src, destination.open("xb") as dst:
+                    for chunk in read_chunks(src):
+                        dst.write(chunk)
             if not recipe.extract:
+                # The whole ZIP will be published, so validate the unselected members too.
                 for member in package.infolist():
+                    if member.filename in selected:
+                        continue
                     try:
                         with package.open(member) as src:
                             for _ in read_chunks(src):
-                                pass  # Reading to EOF validates this member's CRC.
+                                pass
                     except zipfile.BadZipFile as exc:
                         raise ValueError(message("Invalid ZIP checksum for {file}", file=member.filename)) from exc
-                return archive_checksum
-            extracted = folder / "files"
-            extracted.mkdir()
-            entries = package.namelist()
-            for member in recipe.extract:
-                if entries.count(member) != 1:
-                    raise ValueError(message("Expected exactly one ZIP member named {file}", file=member))
-                with package.open(member) as src, (extracted / member).open("xb") as dst:
-                    for chunk in read_chunks(src):
-                        dst.write(chunk)
     if recipe.product_version:
         actual = windows_product_version(folder / "files" / recipe.product_version)
         expected = release.version.removeprefix("v")

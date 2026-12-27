@@ -9,9 +9,9 @@ import shutil
 import stat
 import tempfile
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from ctypes import wintypes
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from functools import cache, partial
 from pathlib import Path
@@ -223,7 +223,8 @@ def remove_superseded_output(root, previous, output):
     same_mapped_folder = is_folder_target(output.template) and path.parent == output.path.parent
     if not (versioned_iso or same_mapped_folder or path.parent in (root / "current", root / "bin")):
         return
-    if path.parent == output.path.parent and (output.tree or Path(path.name) in output.companions):
+    if path.parent == output.path.parent and (output.tree or Path(path.name) in output.companions
+                                            or Path(path.name) in map(Path, output.working_files)):
         return
     # Only retire the managed primary if it still contains the bytes we published.
     check_link(root)
@@ -330,6 +331,7 @@ class Output:
     settings: frozenset = frozenset()
     apply_settings: bool = False
     template: Path | None = None
+    working_files: tuple = ()
 
     @classmethod
     def for_release(cls, root, recipe, archive, override, state, version):
@@ -354,9 +356,24 @@ class Output:
         tree = bool(recipe.extract_folder or (len(recipe.extract) > 1 and (override is None or folder_target)))
         files = companion_files(recipe.companion_dir, target)
         settings = frozenset(portable_settings(recipe, files))
+        if recipe.working_files:
+            if target.suffix.lower() != ".zip" or Path(archive).suffix.lower() != ".zip":
+                raise ValueError("Working files require a ZIP archive and a ZIP target.")
+            check_link(target.parent)
+            check_link(target)
+            for name in recipe.working_files:
+                relative = Path(name)
+                if (relative.parts[0].casefold() == target.name.casefold()
+                        or relative in files or recipe.is_portable_setting(relative)):
+                    raise ValueError(message("Working file conflicts with the archive or saved settings: {path}", path=name))
+                path = target.parent
+                for part in relative.parts:
+                    path /= part
+                    check_link(path)
         return cls(member, target, tree,
                    shortcut_path(recipe.shortcut) if recipe.shortcut else None,
-                   files, settings, recipe.apply_custom_settings, override if versioned_iso or folder_target else None)
+                   files, settings, recipe.apply_custom_settings, override if versioned_iso or folder_target else None,
+                   recipe.working_files)
 
     def companion_issue(self, state):
         for relative, source in self.companions.items():
@@ -377,11 +394,12 @@ class Output:
         if self.path != Path(published.get("path", "")):
             return message("Publish the verified file to {path}", path=self.path)
         issue = file_issue(self.path, state["sha256"].get(self.member), published.get("stat"), full)
-        if not issue and self.tree:
-            for name in tree_members(state):
+        if not issue and (self.tree or self.working_files):
+            names = tree_members(state) if self.tree else ("files/" + name for name in self.working_files)
+            for name in names:
                 if Path(name[6:]) in self.companions:
                     continue
-                issue = file_issue(self.path.parent / name[6:], state["sha256"][name],
+                issue = file_issue(self.path.parent / name[6:], state["sha256"].get(name),
                                    published.get("stats", {}).get(name), full)
                 if issue:
                     break
@@ -547,7 +565,7 @@ def download_file(root, target, open_stream, identity, checksum, on_progress, *,
         metadata.unlink()
 
 
-def download(root, recipe, release, on_progress=None):
+def download(root, recipe, release, on_progress=None, *, local_archive=None):
     releases = root / "releases"
     releases.mkdir(exist_ok=True)
     release_id = uuid.uuid4().hex
@@ -557,8 +575,11 @@ def download(root, recipe, release, on_progress=None):
         members = recipe.versioned_members(release.version)
         identity = (recipe.fingerprint(), release.version, release.archive, release.modified,
                     release.asset, release.download if not release.checksum else "")
-        download_file(root, folder / release.archive, partial(open_download, members, release),
-                      identity, release.checksum, on_progress)
+        if local_archive is not None:
+            shutil.copyfile(local_archive, folder / release.archive)
+        else:
+            download_file(root, folder / release.archive, partial(open_download, members, release),
+                          identity, release.checksum, on_progress)
         archive_checksum = stage_release(members, release, folder)
         names = members.expected_files(release.archive)
         if recipe.extract_folder:
@@ -701,6 +722,44 @@ def publish_tree(root, folder, state, output):
     return {name: stamp(live / name[6:]) for name in managed}
 
 
+def publish_working_files(folder, state, output, archive_temp):
+    """Update only the selected ZIP members. Other apps can share this directory."""
+    live = output.path.parent
+    paths = {"files/" + name: live / name for name in output.working_files}
+    changed = {key: path for key, path in paths.items()
+               if file_issue(path, state["sha256"][key], None, True)}
+    if changed:
+        for path in paths.values():
+            if path.is_file() and file_in_use(path):
+                raise PermissionError(13, "File is in use", str(path), 32)
+    with tempfile.TemporaryDirectory(dir=live, prefix=".publish-") as staging:
+        ready = Path(staging)
+        for key, path in changed.items():
+            protect_installed_version(path, folder / key)
+            staged = ready / key
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(folder / key, staged)
+            if digest(staged) != state["sha256"][key]:
+                raise ValueError(message("Invalid staged item file: {name}", name=key))
+        # Keep the previous set usable if Windows locks a file during the switch.
+        with ExitStack() as rollback:
+            for key, path in changed.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                old = ready / "previous" / key
+                if path.exists():
+                    old.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path, old)
+                os.replace(ready / key, path)
+                if old.exists():
+                    rollback.callback(os.replace, old, path)
+                else:
+                    rollback.callback(path.unlink, missing_ok=True)
+            if archive_temp is not None:
+                os.replace(archive_temp, output.path)
+            rollback.pop_all()
+    return {key: stamp(path) for key, path in paths.items()}
+
+
 def archive_previous(root, recipe, previous):
     """Save the old working release before replacing it, using its recorded checksums."""
     releases = root / "releases"
@@ -771,17 +830,20 @@ def publish(root, recipe, state, output, archive, previous, previous_versions):
                 stats = publish_tree(root, folder, state, output)
             else:
                 publish_companions(output.companions, target.parent, output.settings, output.apply_settings)
-                if temp is not None:
+                if output.working_files:
+                    stats = publish_working_files(folder, state, output, temp)
+                elif temp is not None:
                     protect_installed_version(target, source)
                     os.replace(temp, target)
             state["published"] = {"path": str(target), "stat": stamp(target), "member": output.member,
                                   "file_version": executable_version(target)}
-            if output.tree:
+            if output.tree or output.working_files:
                 state["published"]["stats"] = stats
                 if output.companions:
                     state["published"]["companions"] = sorted(p.as_posix() for p in output.companions)
             if output.shortcut:
-                write_shortcut(output.shortcut, target)
+                launcher = target.parent / output.working_files[0] if output.working_files else target
+                write_shortcut(output.shortcut, launcher)
                 state["published"]["shortcut"] = {"path": str(output.shortcut), "stat": stamp(output.shortcut),
                                                   "sha256": digest(output.shortcut)}
             remove_superseded_output(root, previous, output)
@@ -946,6 +1008,12 @@ def run_release(action, root, recipe, release, override, on_progress=None, *,
         candidate = pending.copy()
     if candidate is None and same and not cache_issue(root, recipe, state, release.archive, True):
         candidate = state.copy()
+    if (candidate is None and same and output.working_files
+            and output.path == Path(state.get("published", {}).get("path", ""))
+            and not file_issue(output.path, state["sha256"].get(release.archive), None, True)):
+        # The cache may have been pruned. Repair the shortcut copy from the verified ZIP.
+        local_release = replace(release, checksum=state["sha256"][release.archive])
+        candidate = download(root, recipe, local_release, local_archive=output.path)
     if candidate is None:
         if defer_download:
             return release

@@ -131,6 +131,10 @@ Relf uses Python’s ZIP reader for selected archive members and Windows `tar.ex
 
 For ZIPs with selected members, the first member in `extract` is the primary file unless the recipe names an executable with `publish_exe`. All selected members are published together in the managed app folder. An explicit single-file target receives the primary file and any personal companions. For archive-only recipes, the archive itself is published.
 
+If a shortcut runs a portable app beside its ZIP, add `"working_files": ["Tool.exe", "bin/helper.dll"]` to the recipe JSON and keep the target pointed at the ZIP. List the executable first so **Install** opens that copy and an optional `shortcut` points to it. For a ZIP with a wrapper directory, add `"working_folder": "tool-{version}"`. Relf removes a leading `v` from the version when matching this directory. Use paths relative to that directory and leave out personal settings. This option is separate from `extract`.
+
+**Get updates** keeps the ZIP and refreshes only the listed files beside it. Other ZIP contents stay packed. **Verify files** checks the working files too. If one is missing or damaged, **Get updates** can restore it from the current verified ZIP. If a new ZIP omits a required file, the previous version stays in place until the file list is corrected.
+
 New installations store downloads in `%USERPROFILE%\Downloads\Relf`. On upgrade, Relf keeps using an existing `Downloads\PortableFetch` or `Downloads\ReleaseShelf` folder, in that order, so shortcuts and target mappings keep working. The previous `releaseshelf.py`, `releaseshelf_ui.pyw`, and `portable_fetch.py` launchers still work.
 
 To set the download folder, open **Settings → Download folder → Browse…** and select a folder. Restart Relf to use the new location. The CLI reads the same setting from `%LOCALAPPDATA%\Relf\destination.txt`. Use `--dest PATH` to override it for a single launch or command. To update an existing portable executable at its usual path, put a machine-local `targets.json` inside the download folder. For example:

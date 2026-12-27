@@ -332,6 +332,32 @@ class DesktopTest(unittest.TestCase):
             package.unlink()
             self.assertTrue(self.right_click_app(second).buttons["Install"].instate(["!disabled"]))
 
+    def test_working_zip_opens_the_published_launcher_without_installing_a_second_copy(self):
+        key = self.keys[1]
+        recipe = Path(key)
+        recipe.write_text(json.dumps({**json.loads(recipe.read_text()), "filename": "Tool.zip",
+                                      "working_files": ["Tool.exe", "bin/helper.dll"]}))
+        self.ui.reload()
+        job = self.ui.jobs[key]
+        root = job.cache_root(self.dest)
+        live = root / "current"
+        live.mkdir(parents=True)
+        package = live / "Tool.zip"
+        launcher = live / "Tool.exe"
+        package.touch()
+        launcher.touch()
+        (root / "current.json").write_text(json.dumps({
+            "version": "1", "release": "a" * 32, "sha256": {}, "recipe": job.fingerprint(),
+            "published": {"path": str(package), "stats": {"files/Tool.exe": [0, 0]}},
+        }))
+        with (patch("shelf_window.os.startfile", create=True) as launch,
+              patch("shelf_window.installed_launcher", side_effect=AssertionError),
+              patch.object(self.ui, "install_portable_app") as install):
+            self.assertEqual(self.ui.app_folder(job), live)
+            self.ui.open_installer(key)
+            launch.assert_called_once_with(launcher, cwd=live)
+            install.assert_not_called()
+
     def test_install_fetches_clicked_item_then_reuses_verified_cache(self):
         first, second = self.keys
         recipe = Path(second)

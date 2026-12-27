@@ -232,7 +232,14 @@ def target_for_job(job, targets, dest, app_folder=None, settings=None):
                                  "Keep one mapping for this item in the targets file.",
                                  app=job.id, keys=", ".join(keys)))
     if keys:
-        return targets[keys[0]]
+        target = targets[keys[0]]
+        if job.working_files:
+            reserved = set(targets.values()) | {settings or dest / "targets.json"}
+            for name in job.working_files:
+                path = target.parent / name
+                if path in reserved or path.is_relative_to(dest):
+                    raise ValueError(message("A different file already exists at {path}", path=path))
+        return target
     if app_folder is not None:
         library = validate_app_folder(app_folder, dest)
         root = job.cache_root(dest)

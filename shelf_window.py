@@ -307,6 +307,8 @@ def initial_result(job, dest, checklist_history):
 def update_app_path(job, package, previous):
     suffix = package.suffix.lower()
     if suffix in PORTABLE_ARCHIVES:
+        if job.working_files:
+            return None  # Publication updates the shortcut copy in place.
         if job.running_exe:
             return job.running_exe
         with suppress(*ERRORS):
@@ -2248,6 +2250,11 @@ class ShelfWindow:
                     return None
             elif target is not None and path != target_for_version(target, state["version"]):
                 return None
+            if job.working_files and job.working_files[0].lower().endswith(".exe"):
+                if (not job.matches_fingerprint(state.get("recipe"))
+                        or "files/" + job.working_files[0] not in state["published"].get("stats", {})):
+                    return None
+                path = path.parent / job.working_files[0]
         else:
             return None
         if path.is_absolute() and (path.suffix.lower() in INSTALLABLE_SUFFIXES
@@ -2277,6 +2284,8 @@ class ShelfWindow:
     def running_app_path(self, job):
         try:
             path = job.running_exe
+            if path is None and isinstance(job, Recipe) and job.working_files:
+                path = self.installer_path(job)
             if path is None:
                 with suppress(*ERRORS):
                     path = installed_launcher(job.name or job.id, job.id_keys())
@@ -2621,7 +2630,7 @@ class ShelfWindow:
 
     def app_folder(self, job):
         with suppress(*ERRORS):
-            if installed_launcher(job.name or job.id, job.id_keys()):
+            if not (isinstance(job, Recipe) and job.working_files) and installed_launcher(job.name or job.id, job.id_keys()):
                 return portable_folder(job.name or job.id, job.id)
         if isinstance(job, LocalItem):
             return job.path if job.path.is_dir() else job.path.parent

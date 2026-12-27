@@ -1294,6 +1294,120 @@ class RelfTest(unittest.TestCase):
         self.assertIn(f"Missing file: {live}", self.cli("check"))
         self.assertEqual(self.requests.count("/sample-tool.zip"), 1)
 
+    def working_zip(self, version, *, missing=False):
+        self.page.write_text(f"SampleTool v{version}")
+        with zipfile.ZipFile(self.archive, "w") as package:
+            prefix = f"tool-{version}/"
+            package.writestr(prefix + "Tool.exe", version)
+            if not missing:
+                package.writestr(prefix + "bin/helper.dll", "helper " + version)
+            package.writestr(prefix + "Tool.ini", "publisher settings")
+            package.writestr(prefix + "other.exe", "not used")
+        self.recipe_file.write_text(json.dumps({
+            **self.recipe, "extract": [], "working_folder": "tool-{version}",
+            "working_files": ["Tool.exe", "bin/helper.dll"],
+        }))
+        self.dest.mkdir(exist_ok=True)
+        target = Path(self.temp.name) / "Software" / "Tool" / "_.zip"
+        (self.dest / "targets.json").write_text(json.dumps({self.recipe["id"]: str(target)}))
+        return target
+
+    def test_working_zip_updates_only_selected_files_and_repairs_from_local_archive(self):
+        target = self.working_zip("1.0")
+        live = target.parent
+        live.mkdir(parents=True)
+        (live / "Tool.ini").write_text("custom")
+        (live / "other.zip").write_text("other package")
+        self.assertIn("Updated", self.cli("fetch"))
+        self.working_zip("1.1")
+        self.assertIn("Updated", self.cli("fetch"))
+        self.assertEqual(target.read_bytes(), self.archive.read_bytes())
+        self.assertEqual((live / "Tool.exe").read_text(), "1.1")
+        helper = live / "bin" / "helper.dll"
+        self.assertEqual(helper.read_text(), "helper 1.1")
+        self.assertEqual((live / "Tool.ini").read_text(), "custom")
+        self.assertEqual((live / "other.zip").read_text(), "other package")
+        self.assertEqual({p.name for p in live.iterdir()}, {"_.zip", "other.zip", "Tool.ini", "Tool.exe", "bin"})
+        self.assertIn("Verified", self.cli("verify"))
+        helper.unlink()
+        (live / "Tool.exe").write_text("stale")
+        self.assertIn("Repair needed", self.cli("check"))
+        self.assertIn("Repair needed", self.cli("verify", success=False))
+        self.archive.unlink()
+        self.assertIn("Cached", self.cli("fetch"))
+        self.assertEqual((live / "Tool.exe").read_text(), "1.1")
+        self.assertEqual(helper.read_text(), "helper 1.1")
+        self.assertIn("Verified", self.cli("verify"))
+        self.assertIn("Latest", self.cli("fetch"))
+
+    def test_working_zip_missing_member_keeps_previous_release(self):
+        target = self.working_zip("1.0")
+        self.cli("fetch")
+        original = target.read_bytes()
+        self.working_zip("1.1", missing=True)
+        self.assertIn("helper.dll", self.cli("fetch", success=False))
+        self.assertEqual(target.read_bytes(), original)
+        self.assertEqual((target.parent / "Tool.exe").read_text(), "1.0")
+        self.assertIn("Verified", self.cli("verify"))
+
+    def test_working_zip_keeps_existing_executable_as_shortcut_target(self):
+        self.cli("fetch")
+        live = self.job / "current"
+        launcher = live / "SampleTool.exe"
+        link = Path(self.temp.name) / "Test.lnk"
+        self.recipe_file.write_text(json.dumps({
+            **self.recipe, "extract": [], "working_files": [launcher.name], "shortcut": "Test",
+        }))
+        with (patch("fetch_store.shortcut_path", return_value=link),
+              patch("fetch_store.write_shortcut", side_effect=lambda p, exe: p.write_text(str(exe)))):
+            self.cli("fetch", in_process=True)
+            self.assertEqual(link.read_text(), str(launcher))
+            self.assertTrue(launcher.is_file())
+            self.assertEqual((live / self.archive.name).read_bytes(), self.archive.read_bytes())
+            self.assertIn("Verified", self.cli("verify", in_process=True))
+
+    def test_working_zip_locked_file_and_late_failure_leave_no_partial_update(self):
+        target = self.working_zip("1.0")
+        self.cli("fetch")
+        original = target.read_bytes()
+        helper = target.parent / "bin/helper.dll"
+        self.working_zip("1.1")
+        with patch("fetch_store.file_in_use", side_effect=lambda path: path == helper):
+            self.assertIn("Files in use", self.cli("fetch", expected_code=2, in_process=True))
+        self.assertEqual(target.read_bytes(), original)
+        self.assertEqual((target.parent / "Tool.exe").read_text(), "1.0")
+        replace = os.replace
+
+        def block_archive(source, destination):
+            if destination == target:
+                raise PermissionError(13, "Locked", str(target), 32)
+            replace(source, destination)
+
+        with patch("fetch_store.os.replace", side_effect=block_archive):
+            self.assertIn("Files in use", self.cli("fetch", expected_code=2, in_process=True))
+        self.assertEqual((target.parent / "Tool.exe").read_text(), "1.0")
+        self.assertEqual(helper.read_text(), "helper 1.0")
+        self.assertEqual(target.read_bytes(), original)
+        self.archive.unlink()
+        result = execute("resume", Recipe.read(self.recipe_file), self.dest, {self.recipe["id"]: target})
+        self.assertEqual(result.status, "Cached", result.detail)
+        self.assertEqual(helper.read_text(), "helper 1.1")
+        self.assertIn("Verified", self.cli("verify"))
+
+    def test_working_zip_rejects_unsafe_paths_and_conflicts(self):
+        target = self.working_zip("1.0")
+        data = json.loads(self.recipe_file.read_text())
+        for paths in [["../other.exe"], ["/bin/file"], ["C:/file"], ["Tool.exe", "tool.exe"]]:
+            with self.subTest(paths=paths), self.assertRaises(ValueError):
+                Recipe.from_data({**data, "working_files": paths})
+        for name in ["_.zip", "Tool.ini", "Other.exe"]:
+            job = Recipe.from_data({**data, "working_files": [name]})
+            mappings = {job.id: target, "other": target.parent / "Other.exe"}
+            with patch("urllib.request.OpenerDirector.open", side_effect=self.reply):
+                result = execute("fetch", job, self.dest, mappings)
+            self.assertEqual(result.status, "Error", result.detail)
+            self.assertNotIn("/sample-tool.zip", self.requests)
+
     def test_archive_only_with_fixed_filename_and_new_version(self):
         self.recipe.pop("extract")
         self.recipe["filename"] = "SampleTool-32bit.zip"
