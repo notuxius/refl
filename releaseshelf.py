@@ -498,6 +498,10 @@ def execute(action, job, dest, targets, on_progress=None, cancel_event=None, *,
             if action in ("check", "fetch", "resume") and job.updates_disabled:
                 return Result("Disabled")
             target = target_for_job(job, targets, dest, app_folder, targets_path)
+            if (job.detect_shortcuts and target and any(
+                    other != target and other.is_relative_to(target.parent) for other in targets.values())):
+                # A shared folder needs explicit ownership of each package's working files.
+                job = replace(job, detect_shortcuts=False)
             if action == "fetch":
                 return fetch_with_retries(job, dest, target, on_progress, cancel_event, retry_delays,
                                           defer_download=defer_download, on_retry=on_retry,

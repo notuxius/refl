@@ -105,6 +105,8 @@ class GatedDownload(io.BytesIO):
 
 class DesktopTest(unittest.TestCase):
     def setUp(self):
+        # Keep the user's shortcuts out of UI fixtures, including tests that mock installer processes.
+        self.enterContext(patch("shelf_shortcuts.shortcut_roots", return_value=()))
         # Dispose of previous Tk interpreters on their owning thread before starting workers.
         gc.collect()
         try:
@@ -357,6 +359,27 @@ class DesktopTest(unittest.TestCase):
             self.ui.open_installer(key)
             launch.assert_called_once_with(launcher, cwd=live)
             install.assert_not_called()
+
+    def test_automatic_shortcut_opens_detected_launcher_in_the_app_folder(self):
+        key = self.keys[0]
+        job = self.ui.jobs[key]
+        root = job.cache_root(self.dest)
+        live = root / "current"
+        launcher = live / "bin/Tool.exe"
+        launcher.parent.mkdir(parents=True)
+        launcher.touch()
+        (root / "current.json").write_text(json.dumps({
+            "version": "1", "release": "b" * 32, "recipe": job.fingerprint(),
+            "sha256": {"files/bin/Tool.exe": "digest"}, "shortcut_targets": ["bin/Tool.exe"],
+            "published": {"path": str(live / "Tool.zip"), "stats": {"files/bin/Tool.exe": [0, 0]}},
+        }))
+        with (patch("shelf_window.os.startfile", create=True) as launch,
+              patch("shelf_window.installed_launcher", side_effect=AssertionError),
+              patch("shelf_window.app_is_running", return_value=True)):
+            self.assertEqual(self.ui.app_folder(job), live)
+            self.assertEqual(self.ui.running_app_path(job), launcher)
+            self.ui.open_installer(key)
+            launch.assert_called_once_with(launcher, cwd=launcher.parent)
 
     def test_install_fetches_clicked_item_then_reuses_verified_cache(self):
         first, second = self.keys

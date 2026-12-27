@@ -442,6 +442,7 @@ class Recipe:
     winget: str = ""
     working_files: tuple = ()
     working_folder: str = ""
+    detect_shortcuts: bool = True
 
     @classmethod
     def read(cls, path):
@@ -598,6 +599,7 @@ class Recipe:
                    apply_custom_settings=apply_settings, settings_files=settings, updates_disabled=updates_disabled,
                    direct_version=direct_version, companions=companions, iso_mirror=iso_mirror,
                    release_channel=release_channel, winget=winget, working_files=working, working_folder=working_folder,
+                   detect_shortcuts="working_files" not in data and not names,
                    running_exe=running_executable(data),
                    icon_exe=configured_executable(data.get("icon_exe", ""), "Enter the full path to the icon EXE file."),
                    companion_dir=path.parent / "companions" / path.stem if path is not None else None, **metadata)
@@ -1061,7 +1063,10 @@ def stage_release(recipe, release, folder):
     elif recipe.extract or recipe.working_files or archive.suffix.lower() == ".zip":
         prefix = ""
         if recipe.working_folder:
-            prefix = filename(recipe.working_folder.replace("{version}", release.version.removeprefix("v"))) + "/"
+            if recipe.detect_shortcuts:
+                prefix = recipe.working_folder + "/"  # Exact directory matched inside this ZIP.
+            else:
+                prefix = filename(recipe.working_folder.replace("{version}", release.version.removeprefix("v"))) + "/"
         selected = {prefix + name: folder / "files" / name for name in recipe.extract or recipe.working_files}
         with zipfile.ZipFile(archive) as package:
             entries = Counter(package.namelist())

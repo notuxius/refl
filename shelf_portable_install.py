@@ -5,7 +5,6 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import tempfile
 
@@ -13,18 +12,10 @@ from fetch_sources import CONFIG_SUFFIXES, Recipe, digest, extract_windows_archi
 from fetch_store import check_link, fetch_lock, read_state, retry_readonly_removal, write_state
 from shelf_message import message
 from shelf_shortcuts import shortcut_path, write_shortcut
+from shelf_working_files import INSTALLER_SUFFIXES, is_installer
 
 
 MANIFEST = ".relf-portable.json"
-INSTALLER_SUFFIXES = {".msi", ".msix", ".msixbundle", ".appx", ".appxbundle"}
-
-
-def is_installer(path):
-    if path.suffix.lower() in INSTALLER_SUFFIXES:
-        return True
-    stem = path.stem.casefold()
-    return (path.suffix.lower() == ".exe" and "uninstall" not in stem
-            and re.search(r"(?:setup|installer|^install)(?:[._ -]|x64|x86|arm64|v?\d)*$", stem) is not None)
 
 
 def choose_launcher(launchers, choose, remembered=None):

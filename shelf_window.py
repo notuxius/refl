@@ -24,7 +24,7 @@ from companion_buttons import install_and_restore
 from fetch_sources import PORTABLE_ARCHIVES, Recipe, github_wait_seconds
 from fetch_store import (DOWNGRADE_SKIPPED, FILES_IN_USE, WAITING_FOR_CLOSE, Result, apply_published_settings,
                          defer_app_install, file_in_use, is_folder_target, pending_outside_channel, pending_result, read_state,
-                         stamp, target_for_version)
+                         stamp, target_for_version, working_files_for)
 from recipe_editor import ACTIONS, ACTION_ICONS, RecipeEditor, save_recipe
 from releaseshelf import (DEFAULT_PREVIOUS_VERSIONS, ERRORS, GITHUB_PAUSED, MAX_PARALLEL_ITEMS,
                           UPDATE_RETRY_DELAYS, ChecklistLoadError,
@@ -45,8 +45,8 @@ from shelf_menu import AppMenu, DropdownMenu
 from shelf_message import error_detail, message
 from shelf_options import OptionsWindow, read_language
 from shelf_paint import keep_view_visible, map_staged_window, show_window, stage_window
-from shelf_portable_install import (INSTALLER_SUFFIXES, install_portable_item, installed_launcher, is_installer,
-                                    portable_folder)
+from shelf_portable_install import install_portable_item, installed_launcher, portable_folder
+from shelf_working_files import INSTALLER_SUFFIXES, is_installer
 from shelf_progress import DownloadProgress
 from shelf_running_app import app_is_running, close_running_app
 from shelf_scroll import grid_horizontal_scrollbar, grid_scrollable
@@ -2250,11 +2250,12 @@ class ShelfWindow:
                     return None
             elif target is not None and path != target_for_version(target, state["version"]):
                 return None
-            if job.working_files and job.working_files[0].lower().endswith(".exe"):
+            working = working_files_for(job, state)
+            if working and working[0].lower().endswith(".exe"):
                 if (not job.matches_fingerprint(state.get("recipe"))
-                        or "files/" + job.working_files[0] not in state["published"].get("stats", {})):
+                        or "files/" + working[0] not in state["published"].get("stats", {})):
                     return None
-                path = path.parent / job.working_files[0]
+                path = path.parent / working[0]
         else:
             return None
         if path.is_absolute() and (path.suffix.lower() in INSTALLABLE_SUFFIXES
@@ -2281,10 +2282,13 @@ class ShelfWindow:
         except ERRORS:
             return False
 
+    def has_working_files(self, job):
+        return isinstance(job, Recipe) and working_files_for(job, read_state(job.cache_root(self.dest), "current.json"))
+
     def running_app_path(self, job):
         try:
             path = job.running_exe
-            if path is None and isinstance(job, Recipe) and job.working_files:
+            if path is None and self.has_working_files(job):
                 path = self.installer_path(job)
             if path is None:
                 with suppress(*ERRORS):
@@ -2630,7 +2634,7 @@ class ShelfWindow:
 
     def app_folder(self, job):
         with suppress(*ERRORS):
-            if not (isinstance(job, Recipe) and job.working_files) and installed_launcher(job.name or job.id, job.id_keys()):
+            if not self.has_working_files(job) and installed_launcher(job.name or job.id, job.id_keys()):
                 return portable_folder(job.name or job.id, job.id)
         if isinstance(job, LocalItem):
             return job.path if job.path.is_dir() else job.path.parent

@@ -18,10 +18,11 @@ from pathlib import Path
 
 from fetch_sources import (PORTABLE_ARCHIVES, digest, download_chunks, filename, github_release_type, open_download,
                            stage_release, version_is_newer, windows_product_version, write_chunks)
-from shelf_cancel import JobCanceled, cancel_scope, check_canceled, publisher_items, read_chunks
+from shelf_cancel import JobCanceled, cancel_scope, check_canceled, publisher_items, read_chunks, wait_cancellable
 from shelf_message import error_detail, message
 from shelf_running_app import app_is_running, request_app_close
-from shelf_shortcuts import shortcut_path, write_shortcut
+from shelf_shortcuts import shortcut_path, shortcut_targets, write_shortcut
+from shelf_working_files import detect_working_files, portable_launcher, runtime_file
 
 
 ISO_VERSION = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._+-]*")
@@ -127,7 +128,7 @@ def cache_issue(root, recipe, state, archive, full):
     if not folder.is_dir():
         return message("Missing release folder: {folder}", folder=folder)
     names = recipe.versioned_members(state["version"]).expected_files(archive)
-    if recipe.extract_folder:
+    if recipe.extract_folder or state.get("shortcut_targets"):
         names = set(names).union(tree_members(state))
     for name in names:
         issue = file_issue(folder / name, state["sha256"].get(name), state.get("stats", {}).get(name), full)
@@ -142,6 +143,13 @@ def tree_members(state):
             for part in name[6:].split("/"):
                 filename(part)
             yield name
+
+
+def working_files_for(recipe, state):
+    if recipe.detect_shortcuts and state and state.get("shortcut_targets"):
+        published = state.get("published", {}).get("stats")
+        return tuple(name[6:] for name in tree_members(state) if published is None or name in published)
+    return recipe.working_files
 
 
 def check_link(path):
@@ -332,6 +340,7 @@ class Output:
     apply_settings: bool = False
     template: Path | None = None
     working_files: tuple = ()
+    shortcut_targets: tuple = ()
 
     @classmethod
     def for_release(cls, root, recipe, archive, override, state, version):
@@ -356,24 +365,39 @@ class Output:
         tree = bool(recipe.extract_folder or (len(recipe.extract) > 1 and (override is None or folder_target)))
         files = companion_files(recipe.companion_dir, target)
         settings = frozenset(portable_settings(recipe, files))
-        if recipe.working_files:
-            if target.suffix.lower() != ".zip" or Path(archive).suffix.lower() != ".zip":
-                raise ValueError("Working files require a ZIP archive and a ZIP target.")
+        zip_target = target.suffix.lower() == ".zip" and Path(archive).suffix.lower() == ".zip"
+        if recipe.working_files and not zip_target:
+            raise ValueError("Working files require a ZIP archive and a ZIP target.")
+        launchers = ()
+        if zip_target and recipe.detect_shortcuts and not recipe.extract and not recipe.working_files:
             check_link(target.parent)
             check_link(target)
-            for name in recipe.working_files:
+            launchers = tuple(name for name in shortcut_targets(target.parent) if portable_launcher(name))
+        output = cls(member, target, tree,
+                     shortcut_path(recipe.shortcut) if recipe.shortcut else None,
+                     files, settings, recipe.apply_custom_settings, override if versioned_iso or folder_target else None,
+                     shortcut_targets=launchers)
+        return output.with_working_files(recipe, state)
+
+    def matches_shortcuts(self, state):
+        return self.shortcut_targets == tuple((state or {}).get("shortcut_targets", ()))
+
+    def with_working_files(self, recipe, state):
+        names = working_files_for(recipe, state) if self.matches_shortcuts(state) else recipe.working_files
+        if names:
+            target = self.path
+            check_link(target.parent)
+            check_link(target)
+            for name in names:
                 relative = Path(name)
                 if (relative.parts[0].casefold() == target.name.casefold()
-                        or relative in files or recipe.is_portable_setting(relative)):
+                        or relative in self.companions or recipe.is_portable_setting(relative)):
                     raise ValueError(message("Working file conflicts with the archive or saved settings: {path}", path=name))
                 path = target.parent
                 for part in relative.parts:
                     path /= part
                     check_link(path)
-        return cls(member, target, tree,
-                   shortcut_path(recipe.shortcut) if recipe.shortcut else None,
-                   files, settings, recipe.apply_custom_settings, override if versioned_iso or folder_target else None,
-                   recipe.working_files)
+        return replace(self, working_files=names)
 
     def companion_issue(self, state):
         for relative, source in self.companions.items():
@@ -394,6 +418,8 @@ class Output:
         if self.path != Path(published.get("path", "")):
             return message("Publish the verified file to {path}", path=self.path)
         issue = file_issue(self.path, state["sha256"].get(self.member), published.get("stat"), full)
+        if not issue and not self.matches_shortcuts(state):
+            return "Refresh the working files for this folder's shortcuts."
         if not issue and (self.tree or self.working_files):
             names = tree_members(state) if self.tree else ("files/" + name for name in self.working_files)
             for name in names:
@@ -565,7 +591,7 @@ def download_file(root, target, open_stream, identity, checksum, on_progress, *,
         metadata.unlink()
 
 
-def download(root, recipe, release, on_progress=None, *, local_archive=None):
+def download(root, recipe, release, on_progress=None, *, local_archive=None, output=None, previous=None):
     releases = root / "releases"
     releases.mkdir(exist_ok=True)
     release_id = uuid.uuid4().hex
@@ -580,6 +606,8 @@ def download(root, recipe, release, on_progress=None, *, local_archive=None):
         else:
             download_file(root, folder / release.archive, partial(open_download, members, release),
                           identity, release.checksum, on_progress)
+        if output and output.shortcut_targets:
+            members = detect_working_files(folder / release.archive, output, members, previous)
         archive_checksum = stage_release(members, release, folder)
         names = members.expected_files(release.archive)
         if recipe.extract_folder:
@@ -589,14 +617,24 @@ def download(root, recipe, release, on_progress=None, *, local_archive=None):
                  "archive": release.archive, "sha256": {
                      name: archive_checksum if name == release.archive else digest(folder / name) for name in names},
                  "stats": {name: stamp(folder / name) for name in names}}
+        if output and output.shortcut_targets:
+            state["shortcut_targets"] = list(output.shortcut_targets)
         if release.modified:
             state["modified"] = release.modified
         if release.release_type:
             state["release_type"] = release.release_type
         if release.published_at:
             state["published_at"] = release.published_at
-        check_canceled()
-        folder.rename(releases / release_id)
+        # Windows can briefly hold newly extracted files open after validation.
+        for delay in (0.05, 0.15, 0.4, None):
+            check_canceled()
+            try:
+                folder.rename(releases / release_id)
+                break
+            except PermissionError as exc:
+                if delay is None or getattr(exc, "winerror", None) not in {5, *SHARING_ERRORS}:
+                    raise
+                wait_cancellable(delay)
     return state
 
 
@@ -722,12 +760,25 @@ def publish_tree(root, folder, state, output):
     return {name: stamp(live / name[6:]) for name in managed}
 
 
-def publish_working_files(folder, state, output, archive_temp):
+def publish_working_files(folder, state, output, archive_temp, previous):
     """Update only the selected ZIP members. Other apps can share this directory."""
     live = output.path.parent
     paths = {"files/" + name: live / name for name in output.working_files}
     changed = {key: path for key, path in paths.items()
                if file_issue(path, state["sha256"][key], None, True)}
+    if output.shortcut_targets:
+        # A shortcut authorizes the launcher, not an unrelated existing support file.
+        launchers = tuple(map(Path, output.shortcut_targets))
+        published = (previous or {}).get("published", {})
+        for key, path in list(changed.items()):
+            relative = path.relative_to(live)
+            if not path.exists() or relative in launchers:
+                continue
+            if Path(published.get("path", "")).parent != live or key not in published.get("stats", {}):
+                raise ValueError(message("A different file already exists at {path}", path=path))
+            if not runtime_file(relative, launchers) and digest(path) != previous["sha256"][key]:
+                # This learned file has become personal data. Stop managing it.
+                del paths[key], changed[key]
     if changed:
         for path in paths.values():
             if path.is_file() and file_in_use(path):
@@ -831,7 +882,7 @@ def publish(root, recipe, state, output, archive, previous, previous_versions):
             else:
                 publish_companions(output.companions, target.parent, output.settings, output.apply_settings)
                 if output.working_files:
-                    stats = publish_working_files(folder, state, output, temp)
+                    stats = publish_working_files(folder, state, output, temp, previous)
                 elif temp is not None:
                     protect_installed_version(target, source)
                     os.replace(temp, target)
@@ -1004,20 +1055,22 @@ def run_release(action, root, recipe, release, override, on_progress=None, *,
         return Result("Repair needed" if same else "Update available", local, release.version, reason)
 
     candidate = None
-    if matches(pending, recipe, release) and not cache_issue(root, recipe, pending, release.archive, True):
+    if (matches(pending, recipe, release) and output.matches_shortcuts(pending)
+            and not cache_issue(root, recipe, pending, release.archive, True)):
         candidate = pending.copy()
-    if candidate is None and same and not cache_issue(root, recipe, state, release.archive, True):
+    if (candidate is None and same and output.matches_shortcuts(state)
+            and not cache_issue(root, recipe, state, release.archive, True)):
         candidate = state.copy()
-    if (candidate is None and same and output.working_files
+    if (candidate is None and same and (output.working_files or not output.matches_shortcuts(state))
             and output.path == Path(state.get("published", {}).get("path", ""))
             and not file_issue(output.path, state["sha256"].get(release.archive), None, True)):
         # The cache may have been pruned. Repair the shortcut copy from the verified ZIP.
         local_release = replace(release, checksum=state["sha256"][release.archive])
-        candidate = download(root, recipe, local_release, local_archive=output.path)
+        candidate = download(root, recipe, local_release, local_archive=output.path, output=output, previous=state)
     if candidate is None:
         if defer_download:
             return release
-        candidate = download(root, recipe, release, on_progress)
+        candidate = download(root, recipe, release, on_progress, output=output, previous=state)
         status = "Updated"
     else:
         status = "Cached"
@@ -1028,6 +1081,12 @@ def run_release(action, root, recipe, release, override, on_progress=None, *,
 
 def publish_release(root, recipe, candidate, output, archive, state, status, detail, previous_versions, *,
                     update_app_path=None, request_close=False, install=False):
+    if not output.matches_shortcuts(candidate):
+        return Result("Repair needed", detail="Shortcuts changed. Run Get updates again.")
+    if output.shortcut_targets:
+        output = output.with_working_files(recipe, candidate)
+        if output.working_files:
+            update_app_path = None
     if update_app_path and candidate.get("manual_install") is True and not install:
         return pending_result(candidate, state, detail)
     old_path = Path((state or {}).get("published", {}).get("path", ""))

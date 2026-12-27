@@ -214,6 +214,7 @@ class RelfTest(unittest.TestCase):
                     default_destination()
 
     def setUp(self):
+        self.enterContext(patch("shelf_shortcuts.shortcut_roots", return_value=()))
         self.temp = tempfile.TemporaryDirectory(dir=Path(tempfile.gettempdir()).resolve())
         self.addCleanup(self.temp.cleanup)
         base = Path(self.temp.name)
@@ -1293,6 +1294,172 @@ class RelfTest(unittest.TestCase):
         live.unlink()
         self.assertIn(f"Missing file: {live}", self.cli("check"))
         self.assertEqual(self.requests.count("/sample-tool.zip"), 1)
+
+    def shortcut_zip(self, version="1.0", **options):
+        self.page.write_text(f"SampleTool v{version}")
+        self.recipe_file.write_text(json.dumps({**self.recipe, "extract": [], **options}))
+        with zipfile.ZipFile(self.archive, "w") as package:
+            prefix = f"Portable-{version}/"
+            for name in ("Tool.exe", "helper.dll", "resources/icons/app.png", "Tool.ini", "Tool.deps.json",
+                         "manual.txt", "debug.pdb", "Other.exe", "setup.exe", "data/settings.json",
+                         "Extras/other.dll", "examples/assets/example.png"):
+                package.writestr(prefix + name, version)
+        return Recipe.read(self.recipe_file)
+
+    @unittest.skipUnless(os.name == "nt", "Uses Windows Shell shortcuts")
+    def test_automatic_zip_tracks_real_shortcuts_and_repairs_from_local_zip(self):
+        from shelf_shortcuts import write_shortcut
+        job = self.shortcut_zip()
+        original = self.recipe_file.read_bytes()
+        live = self.job / "current"
+        launcher = live / "Tool.exe"
+        start = self.dest.parent / "Start Menu"
+        link = start / "Programs" / "Unrelated name.lnk"
+        with patch("shelf_shortcuts.shortcut_roots", return_value=[start]):
+            self.cli("fetch", in_process=True)
+            self.assertEqual(list(live.iterdir()), [live / self.archive.name])
+            (live / "Tool.ini").write_text("custom")
+            write_shortcut(link, launcher)
+            saved_link = link.read_bytes()
+            self.assertIn("Repair needed", self.cli("check", in_process=True))
+            self.archive.unlink()
+            self.assertIn("Cached", self.cli("fetch", in_process=True))
+            self.assertEqual(launcher.read_text(), "1.0")
+            self.assertEqual(self.recipe_file.read_bytes(), original)
+            self.assertEqual({p.relative_to(live).as_posix() for p in live.rglob("*") if p.is_file()},
+                             {self.archive.name, "Tool.exe", "Tool.ini", "helper.dll", "Tool.deps.json",
+                              "resources/icons/app.png"})
+            helper = live / "helper.dll"
+            helper.unlink()
+            self.assertIn("Repair needed", self.cli("verify", success=False, in_process=True))
+            self.assertIn("Cached", self.cli("fetch", in_process=True))
+            self.assertEqual(helper.read_text(), "1.0")
+            self.shortcut_zip("1.1")
+            with patch("fetch_store.file_in_use", side_effect=lambda p: p == launcher):
+                self.assertIn("Files in use", self.cli("fetch", expected_code=2, in_process=True))
+            self.assertEqual(launcher.read_text(), "1.0")
+            self.archive.unlink()
+            result = execute("resume", job, self.dest, {})
+            self.assertEqual(result.status, "Cached", result.detail)
+            self.assertEqual(launcher.read_text(), "1.1")
+            self.assertEqual(helper.read_text(), "1.1")
+            self.assertEqual((live / "Tool.ini").read_text(), "custom")
+            self.assertEqual(link.read_bytes(), saved_link)
+            self.assertIn("Verified", self.cli("verify", in_process=True))
+            link.unlink()
+            self.shortcut_zip("1.2")
+            self.assertIn("Updated", self.cli("fetch", in_process=True))
+            self.assertEqual(launcher.read_text(), "1.1")
+            self.assertNotIn("shortcut_targets", json.loads(self.manifest.read_text()))
+
+    def test_automatic_zip_learns_matching_data_and_preserves_edits_while_locked(self):
+        live = self.job / "current"
+        live.mkdir(parents=True)
+        data = live / "payload.custom"
+        edited = live / "rules.xml"
+        personal = live / "profile.xml"
+        for path in (data, edited, personal):
+            path.write_text("1.0" if path != personal else "private")
+
+        def bundle(version):
+            job = self.shortcut_zip(version)
+            with zipfile.ZipFile(self.archive, "a") as package:
+                for path in (data, edited, personal):
+                    package.writestr(f"Portable-{version}/{path.name}", version)
+            return job
+
+        with patch("fetch_store.shortcut_targets", return_value=("Tool.exe",)):
+            job = bundle("1.0")
+            self.cli("fetch", in_process=True)
+            self.assertIn("files/rules.xml", json.loads(self.manifest.read_text())["published"]["stats"])
+            bundle("1.1")
+            with patch("fetch_store.file_in_use", side_effect=lambda p: p.name == "Tool.exe"):
+                self.assertIn("Files in use", self.cli("fetch", expected_code=2, in_process=True))
+            edited.write_text("saved during update")
+            self.assertEqual(execute("resume", job, self.dest, {}).status, "Cached")
+            self.assertEqual(data.read_text(), "1.1")
+            self.assertEqual(edited.read_text(), "saved during update")
+            self.assertEqual(personal.read_text(), "private")
+            self.assertNotIn("files/rules.xml", json.loads(self.manifest.read_text())["published"]["stats"])
+            self.assertIn("Verified", self.cli("verify", in_process=True))
+
+    def test_automatic_zip_retries_a_brief_windows_staging_lock_without_downloading_again(self):
+        self.shortcut_zip()
+        rename = Path.rename
+        attempts = []
+
+        def lock_once(source, target):
+            if source.name == "payload":
+                attempts.append(target)
+                if len(attempts) == 1:
+                    error = PermissionError("Access denied")
+                    error.winerror = 5
+                    raise error
+            return rename(source, target)
+
+        with (patch("fetch_store.shortcut_targets", return_value=("Tool.exe",)),
+              patch.object(Path, "rename", lock_once), patch("fetch_store.wait_cancellable") as wait):
+            self.assertIn("Updated", self.cli("fetch", in_process=True))
+            wait.assert_called_once_with(0.05)
+            self.assertEqual(len(attempts), 2)
+            self.assertEqual(attempts[0], attempts[1])
+            self.assertEqual(self.requests.count("/sample-tool.zip"), 1)
+            self.assertIn("Verified", self.cli("verify", in_process=True))
+
+    def test_automatic_zip_first_fetch_and_ambiguous_update(self):
+        self.shortcut_zip()
+        live = self.dest.parent / "Software" / "Tool"
+        self.dest.mkdir()
+        target = live / "download.zip"
+        (self.dest / "targets.json").write_text(json.dumps({self.recipe["id"]: str(target)}))
+        with patch("fetch_store.shortcut_targets", return_value=("tool.exe", "setup.exe")):
+            self.assertIn("Updated", self.cli("fetch", in_process=True))
+            self.assertIn("Latest", self.cli("fetch", in_process=True))
+            self.assertFalse((live / "setup.exe").exists())
+            initial = target.read_bytes()
+            self.shortcut_zip("1.1")
+            with zipfile.ZipFile(self.archive, "a") as package:
+                package.writestr("x86/tool.exe", "ambiguous")
+            self.assertIn("exactly one", self.cli("fetch", success=False, in_process=True))
+            with zipfile.ZipFile(self.archive, "w") as package:
+                package.writestr("Other.exe", "unexpected")
+            self.assertIn("Missing archive member", self.cli("fetch", success=False, in_process=True))
+            self.assertEqual(target.read_bytes(), initial)
+            self.assertEqual((live / "Tool.exe").read_text(), "1.0")
+
+    def test_automatic_zip_respects_explicit_rules_and_shared_targets(self):
+        live = self.job / "current"
+        with patch("fetch_store.shortcut_targets", side_effect=AssertionError):
+            self.shortcut_zip(working_files=[])
+            self.cli("fetch", in_process=True)
+            self.assertEqual(list(live.iterdir()), [live / self.archive.name])
+            self.shortcut_zip(working_files=["Tool.exe"], working_folder="Portable-{version}")
+            self.cli("fetch", in_process=True)
+            self.assertTrue((live / "Tool.exe").is_file())
+            self.assertFalse((live / "helper.dll").exists())
+            shared = self.dest.parent / "shared"
+            self.shortcut_zip("1.1")
+            (self.dest / "targets.json").write_text(json.dumps({
+                self.recipe["id"]: str(shared / "tool.zip"), "second": str(shared / "other.zip")}))
+            self.cli("fetch", in_process=True)
+            self.assertEqual(list(shared.iterdir()), [shared / "tool.zip"])
+
+    def test_automatic_zip_protects_existing_support_files_and_rejects_traversal(self):
+        self.shortcut_zip()
+        live = self.job / "current"
+        live.mkdir(parents=True)
+        helper = live / "helper.dll"
+        helper.write_text("private")
+        with patch("fetch_store.shortcut_targets", return_value=("Tool.exe",)):
+            self.assertIn("different file", self.cli("fetch", success=False, in_process=True))
+            self.assertEqual(helper.read_text(), "private")
+            self.assertFalse((live / "Tool.exe").exists())
+            self.shortcut_zip("1.1")
+            with zipfile.ZipFile(self.archive, "a") as package:
+                package.writestr("Portable-1.1/bin/../../outside.dll", "unexpected")
+            self.assertIn("Invalid filename", self.cli("fetch", success=False, in_process=True))
+            self.assertFalse((self.job / "outside.dll").exists())
+            self.assertEqual(helper.read_text(), "private")
 
     def working_zip(self, version, *, missing=False):
         self.page.write_text(f"SampleTool v{version}")
