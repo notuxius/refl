@@ -45,7 +45,8 @@ from shelf_menu import AppMenu, DropdownMenu
 from shelf_message import error_detail, message
 from shelf_options import OptionsWindow, read_language
 from shelf_paint import keep_view_visible, map_staged_window, show_window, stage_window
-from shelf_portable_install import install_portable_item, installed_launcher, portable_folder
+from shelf_portable_install import (INSTALLER_SUFFIXES, install_portable_item, installed_launcher, is_installer,
+                                    portable_folder)
 from shelf_progress import DownloadProgress
 from shelf_running_app import app_is_running, close_running_app
 from shelf_scroll import grid_horizontal_scrollbar, grid_scrollable
@@ -83,7 +84,7 @@ COLUMN_WIDTHS = {"Name": 126, "Category": 100, "Local version": 94,
 MIN_COLUMN_WIDTH = 80
 SORTABLE_COLUMNS = ("Name", "Category", "Status")
 SEARCH_CHAR_LIMIT = 64
-INSTALLABLE_SUFFIXES = PORTABLE_ARCHIVES | {".exe", ".msi", ".msix", ".msixbundle", ".appx", ".appxbundle", ".cmd"}
+INSTALLABLE_SUFFIXES = PORTABLE_ARCHIVES | INSTALLER_SUFFIXES | {".exe", ".cmd"}
 ASSETS = Path(__file__).resolve().parent / "assets"
 CHECK_RELF_UPDATES = "Check for Relf updates"
 CLOSE_RUNNING_APPS = "Close running apps"
@@ -2505,7 +2506,9 @@ class ShelfWindow:
         dialog.transient(self.root)
         frame = ttk.Frame(dialog, padding=16)
         frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text=tr("Choose the executable for the Start menu shortcut.")).pack(anchor="w")
+        prompt = ("Choose an executable from the package." if any(is_installer(Path(name)) for name in choices)
+                  else "Choose the executable for the Start menu shortcut.")
+        ttk.Label(frame, text=tr(prompt)).pack(anchor="w")
         choice = combobox(frame, values=choices, state="readonly", width=50)
         choice.pack(fill="x", pady=8)
         buttons = ttk.Frame(frame)
@@ -2556,9 +2559,15 @@ class ShelfWindow:
             events.put((choices, None, None))
             return response.get()
 
+        def run_installer(installer):
+            restore = job.companions.after_install
+            settings = restore and isinstance(job, Recipe) and job.has_portable_settings()
+            return install_and_restore(installer, job, Path(key), self.dest, settings,
+                                       restore_companions=restore, app_folder=path.parent)
+
         def install():
             try:
-                installed = install_portable_item(job, path, self.dest, choose)
+                installed = install_portable_item(job, path, self.dest, choose, run_installer=run_installer)
             except Exception as exc:
                 events.put((None, None, error_detail(exc)))
             else:

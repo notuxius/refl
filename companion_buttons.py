@@ -14,7 +14,7 @@ from shelf_message import error_detail, message
 from shelf_theme import BUTTON_GAP
 
 
-def install_and_restore(path, job, recipe_path, dest, restore_settings, *, restore_companions=True):
+def install_and_restore(path, job, recipe_path, dest, restore_settings, *, restore_companions=True, app_folder=None):
     """Wait for Windows to finish installation before restoring this item's companions."""
     shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     # Supply paths as data so quotes and PowerShell metacharacters stay literal.
@@ -41,7 +41,7 @@ def install_and_restore(path, job, recipe_path, dest, restore_settings, *, resto
             raise ValueError(message("Could not locate the published settings destination for {name}.", name=path.name))
     if restore_companions and job.companions.script:
         open_companion(recipe_path.parent / "companions" / recipe_path.stem,
-                       job.companions.script, "run", job.companions.admin, app_folder=path.parent)
+                       job.companions.script, "run", job.companions.admin, app_folder=app_folder or path.parent)
     return result.returncode
 
 

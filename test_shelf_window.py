@@ -33,6 +33,7 @@ from shelf_window import RESULT_STATUSES, SUMMARY_STATUSES, WORKING, ShelfWindow
 from shelf_icons import set_button_icon
 from shelf_i18n import LANGUAGES, catalog, tr
 from shelf_options import read_language
+from shelf_portable_install import install_portable_item
 from shelf_theme import DARK, LIGHT, PALETTES, combobox, read_appearance
 from shelf_update import LATEST_RELEASE, RelfUpdate, RelfUpdateRateLimited, read_cached_release
 from shelf_version import __version__
@@ -450,6 +451,7 @@ class DesktopTest(unittest.TestCase):
         with zipfile.ZipFile(payload, "w") as package:
             package.writestr("tool/Portable.exe", "fixture")
             package.writestr("tool/bin/Helper.exe", "helper")
+            package.writestr("tool/redist/Setup.exe", "dependency")
             package.writestr("tool/data/book.txt", "data")
         payload.seek(0)
         payload.headers = {"Content-Length": str(len(payload.getbuffer()))}
@@ -503,6 +505,89 @@ class DesktopTest(unittest.TestCase):
             choose.assert_called_once_with(("tool/Portable.exe", "tool/bin/Helper.exe"))
             download.assert_called_once()
             launch.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "win32", "Uses Windows tar")
+    def test_install_archive_runs_setup_temporarily_instead_of_installing_a_helper(self):
+        key = self.keys[1]
+        recipe = Path(key)
+        recipe.write_text(json.dumps({**json.loads(recipe.read_text()), "filename": "tool.zip",
+                                      "restore_script": "restore.ps1", "restore_after_install": False}))
+        self.ui.reload()
+        local = self.dest.parent / "LocalAppData"
+        archive = self.dest.parent / "Library" / "tool.zip"
+        self.dest.mkdir()
+        self.ui.targets.write_text(json.dumps({"beta": str(archive)}))
+        payload = io.BytesIO()
+        with zipfile.ZipFile(payload, "w") as package:
+            package.writestr("Release/ToolInstaller.exe", "setup")
+            package.writestr("Release/bin/7z.exe", "helper")
+            package.writestr("Release/bin/Files.7z", "payload")
+        payload.seek(0)
+        payload.headers = {"Content-Length": str(len(payload.getbuffer()))}
+        started = []
+
+        def run(*args, cwd, env, **kwargs):
+            installer = Path(env["RELEASESHELF_INSTALLER"])
+            self.assertEqual(installer, cwd / "ToolInstaller.exe")
+            self.assertEqual(installer.read_text(), "setup")
+            self.assertEqual((cwd / "bin/Files.7z").read_text(), "payload")
+            self.assertFalse(cwd.is_relative_to(archive.parent))
+            started.append(installer)
+            return subprocess.CompletedProcess(args, 0)
+
+        with (patch.dict(os.environ, LOCALAPPDATA=str(local)),
+              patch("fetch_sources.read_page", return_value="1"),
+              patch("fetch_sources.open_url", return_value=payload) as download,
+              patch("companion_buttons.subprocess.run", side_effect=run),
+              patch("companion_buttons.open_companion") as restore,
+              patch("shelf_portable_install.write_shortcut") as shortcut,
+              patch.object(self.ui, "choose_portable_launcher", return_value=None) as choose):
+            for count in (1, 2):
+                self.click(self.right_click_app(key).buttons["Install"])
+                self.assertEqual(len(started), count, self.ui.status.get())
+                self.assertFalse(started[-1].parent.exists())
+                self.assertEqual(list(archive.parent.iterdir()), [archive])
+                self.assertFalse((local / "Programs" / "beta").exists())
+            self.assertIsNone(install_portable_item(self.ui.jobs[key], archive, self.dest, self.fail))
+            self.assertFalse(list(local.glob(".relf-install-*")))
+            archive.write_bytes(b"changed")
+            self.click(self.right_click_app(key).buttons["Install"])
+            self.assertIn("SHA-256 mismatch", self.ui.status.get())
+            self.assertEqual(len(started), 2)
+            download.assert_called_once()
+            restore.assert_not_called()
+            shortcut.assert_not_called()
+            choose.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "win32", "Uses Windows tar")
+    def test_archive_installer_choice_cancel_failure_and_cleanup(self):
+        recipe = self.ui.catalog / "local.json"
+        archive = self.ui.catalog / "setup.zip"
+        with zipfile.ZipFile(archive, "w") as package:
+            package.writestr("Setup-x64.exe", "setup")
+            package.writestr("Tool.msi", "msi")
+            package.writestr("Uninstaller.exe", "uninstall")
+        recipe.write_text(json.dumps({"id": "local", "local_path": archive.name, "restore_script": "tools.ps1"}))
+        self.ui.reload()
+        self.ui.select_view("local")
+        with (patch.dict(os.environ, LOCALAPPDATA=str(self.dest.parent / "LocalAppData")),
+              patch.object(self.ui, "choose_portable_launcher", side_effect=[None, "Tool.msi", "Setup-x64.exe"]) as choose,
+              patch("companion_buttons.subprocess.run") as run,
+              patch("companion_buttons.open_companion") as restore):
+            self.click(self.right_click_app(str(recipe)).buttons["Install"])
+            choose.assert_called_once_with(("Setup-x64.exe", "Tool.msi"))
+            run.assert_not_called()
+            self.assertEqual(self.ui.status.get(), "Canceled")
+            run.return_value = subprocess.CompletedProcess([], 1602, stderr="")
+            self.click(self.right_click_app(str(recipe)).buttons["Install"])
+            self.assertIn("1602", self.ui.status.get())
+            self.assertIn("msiexec.exe", run.call_args.args[0][-1])
+            self.assertFalse(run.call_args.kwargs["cwd"].exists())
+            restore.assert_not_called()
+            run.return_value = subprocess.CompletedProcess([], 0)
+            self.click(self.right_click_app(str(recipe)).buttons["Install"])
+            self.assertEqual(restore.call_args.kwargs["app_folder"], archive.parent)
+            self.assertFalse(run.call_args.kwargs["cwd"].exists())
 
     def test_close_shows_status_and_leaves_install_as_a_separate_action(self):
         key = self.keys[1]
@@ -3683,7 +3768,7 @@ class DesktopTest(unittest.TestCase):
         installing = GatedPage()
         choices = ("Primary.exe", "Secondary.exe")
 
-        def install(_job, _path, _dest, choose):
+        def install(_job, _path, _dest, choose, *, run_installer):
             installing()
             return choose(choices)
 

@@ -1,10 +1,11 @@
-"""Install portable Windows packages into the current user's Programs folder."""
+"""Run archived Windows installers or install portable apps in the user's Programs folder."""
 
 from contextlib import suppress
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import tempfile
 
@@ -15,6 +16,24 @@ from shelf_shortcuts import shortcut_path, write_shortcut
 
 
 MANIFEST = ".relf-portable.json"
+INSTALLER_SUFFIXES = {".msi", ".msix", ".msixbundle", ".appx", ".appxbundle"}
+
+
+def is_installer(path):
+    if path.suffix.lower() in INSTALLER_SUFFIXES:
+        return True
+    stem = path.stem.casefold()
+    return (path.suffix.lower() == ".exe" and "uninstall" not in stem
+            and re.search(r"(?:setup|installer|^install)(?:[._ -]|x64|x86|arm64|v?\d)*$", stem) is not None)
+
+
+def choose_launcher(launchers, choose, remembered=None):
+    if remembered in launchers:
+        return remembered
+    choice = launchers[0] if len(launchers) == 1 else choose(launchers)
+    if choice is not None and choice not in launchers:
+        raise ValueError(message("Choose an executable from the package."))
+    return choice
 
 
 def portable_folder(name, item_id):
@@ -81,10 +100,9 @@ def keep_portable_data(folder, ready, members):
             shutil.copy2(original, target)
 
 
-def install_portable_item(job, source, dest, choose):
-    name = job.name or job.id
+def unpack_archive(job, source, dest, ready):
     if not isinstance(job, Recipe):
-        return install_portable(source, name, job.id_keys(), choose)
+        return extract_windows_archive(source, ready)
     cache = job.cache_root(dest)
     with fetch_lock(cache):
         state = read_state(cache, "current.json") or {}
@@ -95,15 +113,54 @@ def install_portable_item(job, source, dest, choose):
             checksum = state["sha256"].get(member)
         if not checksum:
             raise ValueError(message("No SHA-256 recorded for {path}", path=source))
-        return install_portable(source, name, job.id_keys(), choose, checksum=checksum)
+        if digest(source) != checksum:
+            raise ValueError(message("SHA-256 mismatch: {path}", path=source))
+        extract_windows_archive(source, ready)
 
 
-def install_portable(source, name, ids, choose, *, checksum=None):
-    folder = portable_folder(name, ids[0])
-    check_path(folder)
+def install_portable_item(job, source, dest, choose, *, run_installer=None):
+    ids = job.id_keys()
+    folder = portable_folder(job.name or job.id, ids[0])
+    local = folder.parent.parent
+    check_path(local)
     check_path(source)
     if source.is_relative_to(folder) or folder.is_relative_to(source):
         raise ValueError(message("Choose an install folder separate from {path}.", path=source))
+    local.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".relf-install-", dir=local) as stage:
+        ready = Path(stage) / "app"
+        archive = isinstance(job, Recipe) or not source.is_dir()
+        if archive:
+            unpack_archive(job, source, dest, ready)
+        else:
+            checked_copy(source, ready)
+        if (ready / MANIFEST).exists():
+            raise ValueError(message("The package uses the reserved filename {name}.", name=MANIFEST))
+        files = sorted((path.relative_to(ready) for path in ready.rglob("*") if path.is_file()),
+                       key=lambda path: (len(path.parts), path.as_posix().casefold()))
+        programs = [p for p in files if not p.stem.casefold().startswith("unins")
+                    and (p.suffix.lower() == ".exe" or (archive and p.suffix.lower() in INSTALLER_SUFFIXES))]
+        # A deeper setup program may be a dependency of a portable app.
+        depth = len(programs[0].parts) if programs else 0
+        top = [p for p in programs if len(p.parts) == depth]
+        if archive and any(is_installer(p) for p in top):
+            if run_installer is None:  # Never start setup during a background update.
+                return None
+            choice = choose_launcher(tuple(p.as_posix() for p in top), choose)
+            if choice is None:
+                return None
+            if is_installer(Path(choice)):
+                return run_installer(ready / choice)
+            launchers = (choice,)
+        else:
+            launchers = tuple(p.as_posix() for p in programs if not is_installer(p))
+        if not launchers:
+            raise ValueError(message("No portable Windows executable was found in {name}.", name=source.name))
+        return install_portable(ready, folder, ids, files, launchers, choose)
+
+
+def install_portable(ready, folder, ids, files, launchers, choose):
+    check_path(folder)
     link = shortcut_path(folder.name)
     check_path(link)
     locks = folder.parent.parent / "Relf" / "portable-installs"
@@ -111,7 +168,7 @@ def install_portable(source, name, ids, choose, *, checksum=None):
     backup = folder.with_name(".relf-previous-" + sha256(folder.name.casefold().encode()).hexdigest()[:24])
     check_path(backup)
     folder.parent.mkdir(parents=True, exist_ok=True)
-    with fetch_lock(locks), tempfile.TemporaryDirectory(prefix=".relf-install-", dir=folder.parent) as stage:
+    with fetch_lock(locks):
         previous = read_install(backup, ids)
         if previous and not folder.exists():
             backup.rename(folder)
@@ -119,32 +176,9 @@ def install_portable(source, name, ids, choose, *, checksum=None):
         saved = read_install(folder, ids)
         if not saved and link.exists():
             raise ValueError(message("A different Start menu shortcut already exists at {path}.", path=link))
-        if checksum is not None and digest(source) != checksum:
-            raise ValueError(message("SHA-256 mismatch: {path}", path=source))
-        ready = Path(stage) / "app"
-        if source.is_dir():
-            checked_copy(source, ready)
-        else:
-            extract_windows_archive(source, ready)
-        if (ready / MANIFEST).exists():
-            raise ValueError(message("The package uses the reserved filename {name}.", name=MANIFEST))
-        files = sorted((path.relative_to(ready) for path in ready.rglob("*") if path.is_file()),
-                       key=lambda path: (len(path.parts), path.as_posix().casefold()))
-        launchers = tuple(path.as_posix() for path in files if path.suffix.lower() == ".exe"
-                          and not path.stem.casefold().startswith(("unins", "uninstall"))
-                          and not path.stem.casefold().endswith(("setup", "installer"))
-                          and path.stem.casefold() != "install")
-        if not launchers:
-            raise ValueError(message("No portable Windows executable was found in {name}.", name=source.name))
-        remembered = (saved or {}).get("launcher")
-        if remembered in launchers:
-            launcher = remembered
-        else:
-            launcher = launchers[0] if len(launchers) == 1 else choose(launchers)
+        launcher = choose_launcher(launchers, choose, (saved or {}).get("launcher"))
         if launcher is None:
             return None
-        if launcher not in launchers:
-            raise ValueError("Choose an executable from the package.")
         if saved:
             keep_portable_data(folder, ready, set(saved["members"]))
         write_state(ready / MANIFEST, {"id": ids[0], "launcher": launcher,
