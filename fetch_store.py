@@ -17,7 +17,7 @@ from functools import cache, partial
 from pathlib import Path
 
 from fetch_sources import (PORTABLE_ARCHIVES, digest, download_chunks, filename, github_release_type, open_download,
-                           stage_release, version_is_newer, windows_product_version, write_chunks)
+                           stage_release, verify_download, version_is_newer, windows_product_version, write_chunks)
 from shelf_cancel import JobCanceled, cancel_scope, check_canceled, publisher_items, read_chunks, wait_cancellable
 from shelf_message import error_detail, message
 from shelf_running_app import app_is_running, request_app_close
@@ -366,11 +366,12 @@ class Output:
         tree = bool(recipe.extract_folder or (len(recipe.extract) > 1 and (override is None or folder_target)))
         files = companion_files(recipe.companion_dir, target)
         settings = frozenset(portable_settings(recipe, files))
-        zip_target = target.suffix.lower() == ".zip" and Path(archive).suffix.lower() == ".zip"
-        if recipe.working_files and not zip_target:
-            raise ValueError("Working files require a ZIP archive and a ZIP target.")
+        suffix = target.suffix.lower()
+        archive_target = suffix in PORTABLE_ARCHIVES and suffix == Path(archive).suffix.lower()
+        if recipe.working_files and not archive_target:
+            raise ValueError("Working files require a ZIP, 7z or RAR archive and a target with the same extension.")
         launchers = ()
-        if zip_target and recipe.detect_shortcuts and not recipe.extract and not recipe.working_files:
+        if archive_target and recipe.detect_shortcuts and not recipe.extract and not recipe.working_files:
             check_link(target.parent)
             check_link(target)
             launchers = tuple(name for name in shortcut_targets(target.parent) if portable_launcher(name))
@@ -618,9 +619,11 @@ def download(root, recipe, release, on_progress=None, *, local_archive=None, out
         else:
             download_file(root, folder / release.archive, partial(open_download, members, release),
                           identity, release.checksum, on_progress)
+        archive = folder / release.archive
+        archive_checksum = verify_download(archive, release)
         if output and output.shortcut_targets:
-            members = detect_working_files(folder / release.archive, output, members)
-        archive_checksum = stage_release(members, release, folder)
+            members = detect_working_files(archive, output, members)
+        stage_release(members, release, folder)
         names = members.expected_files(release.archive)
         if recipe.extract_folder:
             names = [release.archive, *(p.relative_to(folder).as_posix() for p in
@@ -773,7 +776,7 @@ def publish_tree(root, folder, state, output):
 
 
 def publish_working_files(folder, state, output, archive_temp, previous):
-    """Update only the selected ZIP members. Other apps can share this directory."""
+    """Update only the selected archive members. Other apps can share this directory."""
     live = output.path.parent
     paths = {"files/" + name: live / name for name in output.working_files}
     changed = {key: path for key, path in paths.items()
@@ -1079,7 +1082,7 @@ def run_release(action, root, recipe, release, override, on_progress=None, *,
     if (candidate is None and same and (output.working_files or not output.matches_shortcuts(state))
             and output.path == Path(state.get("published", {}).get("path", ""))
             and not file_issue(output.path, state["sha256"].get(release.archive), None, True)):
-        # The cache may have been pruned. Repair the shortcut copy from the verified ZIP.
+        # The cache may have been pruned. Repair the shortcut copy from the verified archive.
         release = replace(release, checksum=state["sha256"][release.archive])
         local_archive = output.path
     if candidate is None and local_archive is None and defer_download:

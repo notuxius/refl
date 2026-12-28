@@ -462,7 +462,7 @@ class Recipe:
         names = tuple(filename(item) for item in members)
         working = data.get("working_files", [])
         if not isinstance(working, list) or not all(isinstance(p, str) for p in working):
-            raise ValueError("working_files must list relative ZIP member paths")
+            raise ValueError("working_files must list relative archive member paths")
         working = tuple("/".join(filename(part) for part in p.replace("\\", "/").split("/")) for p in working)
         if working and names:
             raise ValueError("Choose either working_files or extract")
@@ -991,47 +991,18 @@ def full_download(response):
     yield from read_chunks(response)
 
 
-def extract_windows_archive(archive, destination, *, prefix="", members=None):
-    """Read the Windows tar stream and create only validated directories and regular files."""
+@contextmanager
+def windows_archive(archive):
+    """Stream archive entries through Windows tar without letting it write to disk."""
     tar = Path(os.environ["SystemRoot"]) / "System32" / "tar.exe"
-    if prefix:
-        filename(prefix)
-    destination.mkdir()
-    found = set()
     with tempfile.TemporaryFile() as errors, subprocess.Popen(
         [str(tar), "-cf", "-", "--format", "pax", "@" + str(archive.resolve())],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors,
         creationflags=subprocess.CREATE_NO_WINDOW,
     ) as process:
         try:
-            with tarfile.open(fileobj=process.stdout, mode="r|") as stream:
-                for entry in stream:
-                    check_canceled()
-                    name = entry.name.removeprefix("./") if members is None and not prefix else entry.name
-                    if name in ("", ".") and entry.isdir() and members is None and not prefix:
-                        continue
-                    parts = name.split("/")
-                    if prefix:
-                        if parts[0] != prefix:
-                            continue
-                        parts = parts[1:]
-                        if not parts and entry.isdir():
-                            continue
-                    elif members is not None and name not in members:
-                        continue
-                    path = destination.joinpath(*(filename(part) for part in parts))
-                    if not parts or path == destination or path in found:
-                        raise ValueError(message("Duplicate or invalid archive entry: {name}", name=entry.name))
-                    found.add(path)
-                    if entry.isdir():
-                        path.mkdir(parents=True, exist_ok=True)
-                    elif entry.isreg():
-                        path.parent.mkdir(parents=True, exist_ok=True)
-                        with stream.extractfile(entry) as source, path.open("xb") as target:
-                            for chunk in read_chunks(source):
-                                target.write(chunk)
-                    else:
-                        raise ValueError(message("Unsupported archive entry: {name}", name=entry.name))
+            with tarfile.open(fileobj=process.stdout, mode="r|", stream=True) as stream:
+                yield stream
             # Drain tar padding before waiting for the producer.
             for _ in read_chunks(process.stdout):
                 pass
@@ -1046,28 +1017,66 @@ def extract_windows_archive(archive, destination, *, prefix="", members=None):
             process.stdout.close()
 
 
+def extract_windows_archive(archive, destination, *, prefix="", members=None):
+    """Create only validated directories and regular files from the requested folder."""
+    if prefix:
+        for part in prefix.split("/"):
+            filename(part)
+        prefix += "/"
+    destination.mkdir()
+    found = set()
+    with windows_archive(archive) as stream:
+        for entry in stream:
+            check_canceled()
+            name = entry.name.removeprefix("./")
+            if not name.startswith(prefix):
+                continue
+            name = name[len(prefix):]
+            if (name in ("", ".") and entry.isdir()) or (members is not None and name not in members):
+                continue
+            path = destination.joinpath(*(filename(part) for part in name.split("/")))
+            if path == destination or path in found:
+                raise ValueError(message("Duplicate or invalid archive entry: {name}", name=entry.name))
+            found.add(path)
+            if entry.isdir():
+                path.mkdir(parents=True, exist_ok=True)
+            elif entry.isreg():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with stream.extractfile(entry) as source, path.open("xb") as target:
+                    for chunk in read_chunks(source):
+                        target.write(chunk)
+            else:
+                raise ValueError(message("Unsupported archive entry: {name}", name=entry.name))
+
+
+def verify_download(archive, release):
+    checksum = digest(archive)
+    if release.checksum and checksum != release.checksum:
+        raise ValueError(message("Publisher SHA-256 mismatch for {file}", file=release.archive))
+    return checksum
+
+
 def stage_release(recipe, release, folder):
     archive = folder / release.archive
-    archive_checksum = digest(archive)
-    if release.checksum and archive_checksum != release.checksum:
-        raise ValueError(message("Publisher SHA-256 mismatch for {file}", file=release.archive))
-    if recipe.extract_folder or (recipe.extract and archive.suffix.lower() != ".zip" and not zipfile.is_zipfile(archive)):
+    names = recipe.extract or recipe.working_files
+    prefix = recipe.working_folder
+    if prefix and not recipe.detect_shortcuts:
+        prefix = filename(prefix.replace("{version}", release.version.removeprefix("v")))
+    if recipe.extract_folder:
         prefix = "" if recipe.extract_folder == "." else release.source_folder or (
             recipe.extract_folder.replace("{version}", release.version).replace("{asset}", release.asset))
+    use_zip = archive.suffix.lower() == ".zip"
+    if recipe.extract and not recipe.extract_folder and not use_zip:
+        use_zip = zipfile.is_zipfile(archive)
+    if recipe.extract_folder or (names and not use_zip):
         extracted = folder / "files"
         extract_windows_archive(archive, extracted, prefix=prefix,
-                                members=None if recipe.extract_folder else recipe.extract)
-        for name in recipe.extract:
+                                members=None if recipe.extract_folder else names)
+        for name in names:
             if not (extracted / name).is_file():
                 raise ValueError(message("Missing archive member: {name}", name=name))
-    elif recipe.extract or recipe.working_files or archive.suffix.lower() == ".zip":
-        prefix = ""
-        if recipe.working_folder:
-            if recipe.detect_shortcuts:
-                prefix = recipe.working_folder + "/"  # Exact directory matched inside this ZIP.
-            else:
-                prefix = filename(recipe.working_folder.replace("{version}", release.version.removeprefix("v"))) + "/"
-        selected = {prefix + name: folder / "files" / name for name in recipe.extract or recipe.working_files}
+    elif use_zip:
+        selected = {(prefix + "/" if prefix else "") + name: folder / "files" / name for name in names}
         with zipfile.ZipFile(archive) as package:
             entries = Counter(package.namelist())
             for member, destination in selected.items():
@@ -1094,4 +1103,3 @@ def stage_release(recipe, release, folder):
         if actual != expected:
             raise ValueError(message("{file} ProductVersion: expected {expected}, got {actual}",
                                      file=recipe.product_version, expected=expected, actual=actual))
-    return archive_checksum

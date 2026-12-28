@@ -13,6 +13,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from queue import Empty, Queue
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.response import addinfourl
 import zipfile
+from zlib import crc32
 
 from fetch_sources import Recipe, copy_with_progress, open_url, windows_product_version
 from fetch_store import DOWNGRADE_SKIPPED, Result, digest, version_is_newer, write_state
@@ -34,6 +36,21 @@ from shelf_theme import preference_path
 
 
 PROJECT = Path(__file__).resolve().parent
+
+
+def write_rar(path, files):
+    """Make a tiny uncompressed RAR 4 fixture without requiring WinRAR."""
+    def block(kind, flags, body):
+        header = struct.pack("<BHH", kind, flags, 7 + len(body)) + body
+        return struct.pack("<H", crc32(header) & 0xffff) + header
+
+    with path.open("wb") as archive:
+        archive.write(b"Rar!\x1a\x07\x00" + block(0x73, 0, bytes(6)))
+        for name, data in files.items():
+            name = name.replace("/", "\\").encode("ascii")
+            header = struct.pack("<IIBIIBBHI", len(data), len(data), 2, crc32(data), 0, 20, 0x30, len(name), 0x20)
+            archive.write(block(0x74, 0x8000, header + name) + data)
+        archive.write(block(0x7b, 0, b""))
 
 
 class AdaptiveBatchTest(unittest.TestCase):
@@ -1294,6 +1311,104 @@ class RelfTest(unittest.TestCase):
         live.unlink()
         self.assertIn(f"Missing file: {live}", self.cli("check"))
         self.assertEqual(self.requests.count("/sample-tool.zip"), 1)
+
+    def portable_archive(self, suffix, version, *, omit=(), extra=(), **options):
+        self.page.write_text(f"SampleTool v{version}")
+        self.archive = self.publisher / ("sample-tool" + suffix)
+        url = self.recipe["download"].removesuffix(".zip") + suffix
+        self.recipe_file.write_text(json.dumps({**self.recipe, "download": url, "extract": [], **options}))
+        names = ("Tool.exe", "plugins/helper.dll", "resources/icon.png", "payload.custom",
+                 "Tool.ini", "setup.exe", "other.exe", "manual.txt")
+        files = {f"Portable-{version}/{name}": version.encode() for name in names if name not in omit}
+        files.update((name, b"unexpected") for name in extra)
+        if suffix == ".rar":
+            write_rar(self.archive, files)
+        else:
+            # Use Windows tar's 7z writer to build a real compressed package.
+            data = self.publisher / "fixture.zip"
+            with zipfile.ZipFile(data, "w") as source:
+                for name, content in files.items():
+                    source.writestr(name, content)
+            tar = Path(os.environ["SystemRoot"]) / "System32/tar.exe"
+            subprocess.run([tar, "-cf", self.archive, "--format", "7zip", "@" + str(data)],
+                           check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        return Recipe.read(self.recipe_file)
+
+    def check_portable_archive(self, suffix):
+        from shelf_shortcuts import write_shortcut
+        self.portable_archive(suffix, "1.0")
+        live = self.dest.parent / "Software" / "Tool"
+        target = live / ("download" + suffix)
+        self.dest.mkdir()
+        (self.dest / "targets.json").write_text(json.dumps({self.recipe["id"]: str(target)}))
+        self.cli("fetch", in_process=True)
+        self.assertEqual(list(live.iterdir()), [target])
+        (live / "Tool.ini").write_text("personal")
+        (live / "payload.custom").write_text("1.0")
+        write_shortcut(live / "Start.lnk", live / "Tool.exe")
+        self.archive.unlink()
+        self.assertIn("Cached", self.cli("fetch", in_process=True))
+        self.assertEqual({p.relative_to(live).as_posix() for p in live.rglob("*") if p.is_file()},
+                         {target.name, "Start.lnk", "Tool.exe", "Tool.ini", "plugins/helper.dll",
+                          "resources/icon.png", "payload.custom"})
+        (live / "plugins/helper.dll").unlink()
+        self.assertIn("Cached", self.cli("fetch", in_process=True))
+        self.assertEqual((live / "plugins/helper.dll").read_text(), "1.0")
+        # Learn a newly unpacked helper before the publisher changes its contents and wrapper.
+        (live / "manual.txt").write_text("1.0")
+        (live / "payload.custom").write_text("local edit")
+        job = self.portable_archive(suffix, "1.1")
+        with patch("fetch_store.file_in_use", return_value=True):
+            self.assertIn("Files in use", self.cli("fetch", expected_code=2, in_process=True))
+        self.archive.unlink()
+        self.assertEqual(execute("resume", job, self.dest, {job.id: target}).status, "Cached")
+        for name in ("Tool.exe", "plugins/helper.dll", "resources/icon.png", "manual.txt"):
+            self.assertEqual((live / name).read_text(), "1.1")
+        self.assertEqual((live / "payload.custom").read_text(), "local edit")
+        self.assertEqual((live / "Tool.ini").read_text(), "personal")
+        self.assertIn("Verified", self.cli("verify", in_process=True))
+        before = target.read_bytes()
+        self.portable_archive(suffix, "1.2", omit=("manual.txt",))
+        self.assertIn("Missing archive member: manual.txt", self.cli("fetch", success=False, in_process=True))
+        self.assertEqual(target.read_bytes(), before)
+        self.assertEqual((live / "Tool.exe").read_text(), "1.1")
+
+    @unittest.skipUnless(os.name == "nt", "Uses Windows tar and Shell shortcuts")
+    def test_automatic_7z_working_files(self):
+        self.check_portable_archive(".7z")
+
+    @unittest.skipUnless(os.name == "nt", "Uses Windows tar and Shell shortcuts")
+    def test_automatic_rar_working_files(self):
+        self.check_portable_archive(".rar")
+
+    @unittest.skipUnless(os.name == "nt", "Uses Windows tar")
+    def test_streamed_archives_reject_ambiguous_unsafe_and_invalid_updates(self):
+        with patch("fetch_store.shortcut_targets", return_value=("Tool.exe",)):
+            for suffix in (".7z", ".rar"):
+                with self.subTest(suffix=suffix):
+                    self.portable_archive(suffix, "1.0", extra=["x86/Tool.exe"])
+                    self.assertIn("Duplicate or invalid", self.cli("fetch", success=False, in_process=True))
+                    self.portable_archive(suffix, "1.0", extra=["Portable-1.0/../outside.dll"])
+                    self.assertIn("Invalid filename", self.cli("fetch", success=False, in_process=True))
+                    self.archive.write_bytes(b"invalid")
+                    self.assertIn("Windows tar", self.cli("fetch", success=False, in_process=True))
+                    self.assertFalse(self.manifest.exists())
+                    self.assertFalse((self.job / "outside.dll").exists())
+
+    @unittest.skipUnless(os.name == "nt", "Uses Windows tar")
+    def test_streamed_archives_respect_explicit_working_files_and_opt_out(self):
+        with patch("fetch_store.shortcut_targets", side_effect=AssertionError):
+            self.portable_archive(".rar", "1.0", working_files=[])
+            self.cli("fetch", in_process=True)
+            live = self.job / "current"
+            self.assertEqual(list(live.iterdir()), [live / self.archive.name])
+            for suffix, version in ((".rar", "1.1"), (".7z", "1.2")):
+                self.portable_archive(suffix, version, working_folder="Portable-{version}",
+                                      working_files=["Tool.exe", "plugins/helper.dll"])
+                self.cli("fetch", in_process=True)
+                self.assertEqual((live / "Tool.exe").read_text(), version)
+                self.assertEqual((live / "plugins/helper.dll").read_text(), version)
+                self.assertFalse((live / "resources").exists())
 
     def shortcut_zip(self, version="1.0", **options):
         self.page.write_text(f"SampleTool v{version}")

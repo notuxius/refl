@@ -1,12 +1,13 @@
-"""Match existing shortcut targets to portable files in a ZIP without running the app."""
+"""Match Windows shortcuts to portable archive members without running the app."""
 
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 import re
 import stat
 import zipfile
 
-from fetch_sources import digest, filename
+from fetch_sources import PORTABLE_ARCHIVES, digest, filename, windows_archive
 from shelf_cancel import check_canceled, file_sha256
 from shelf_message import message
 
@@ -53,25 +54,56 @@ def support_file(path):
             and path.parts[0].casefold() not in {"settings", "_settings", "profiles", "config"})
 
 
-def matching_checksum(package, item, relative, live):
+@contextmanager
+def working_archive(source):
+    """ZIP supports random reads. For a sequential 7z/RAR stream retain only hashes."""
+    archive = Path(source.name)
+    if archive.suffix.lower() == ".zip":
+        with zipfile.ZipFile(source) as package:
+            def checksum(name, size):
+                item = package.getinfo(name)
+                if item.file_size == size:
+                    with package.open(item) as stream:
+                        return file_sha256(stream)
+
+            entries = [(item.filename, stat.S_ISLNK(item.external_attr >> 16))
+                       for item in package.infolist() if not item.is_dir()]
+            yield entries, checksum
+        return
+
+    entries = []
+    hashes = {}
+    with windows_archive(archive) as stream:
+        for item in stream:
+            check_canceled()
+            if item.isdir():
+                continue
+            name = item.name.removeprefix("./")
+            entries.append((name, not item.isreg()))
+            if item.isreg():
+                with stream.extractfile(item) as content:
+                    hashes[name, item.size] = file_sha256(content)
+    yield entries, lambda name, size: hashes.get((name, size))
+
+
+def matching_checksum(checksum, member, relative, live):
     """Learn unusual dependencies only from a matching, already unpacked copy."""
     path = live
     for part in relative.parts:
         path /= part
         if path.is_symlink() or path.is_junction():
             return None
-    if not path.is_file() or path.stat().st_size != item.file_size:
+    if not path.is_file():
         return None
-    with package.open(item) as stream:
-        checksum = file_sha256(stream)
-    return checksum if digest(path) == checksum else None
+    value = checksum(member, path.stat().st_size)
+    return value if value and digest(path) == value else None
 
 
 def current_working_files(output, recipe, previous):
     """Keep the original hashes for checking ownership again at publication."""
     published = previous.get("published", {})
     archive = Path(published.get("path", ""))
-    if archive.parent != output.path.parent or archive.suffix.lower() != ".zip":
+    if archive.parent != output.path.parent or archive.suffix.lower() not in PORTABLE_ARCHIVES:
         return {}
     targets = set(map(Path, output.shortcut_targets))
     removed = set(map(Path, previous.get("shortcut_targets", ()))) - targets
@@ -85,40 +117,41 @@ def current_working_files(output, recipe, previous):
                 required[path] = checksum
 
     # A new shortcut can identify previously unmanaged files. Compare them with the
-    # verified old ZIP while their bytes still match, even if the wrapper will change.
+    # verified old archive while their bytes still match, even if the wrapper will change.
     checksum = previous["sha256"].get(previous.get("archive"))
     if not checksum or archive.is_symlink() or archive.is_junction() or not archive.is_file():
         return required
     with archive.open("rb") as stream:
         if file_sha256(stream) != checksum:
             return required
-        with zipfile.ZipFile(stream) as package:
-            folder, launchers = match_launchers(package, output)
-            for name, item in working_members(package, folder, launchers, output, recipe):
+        with working_archive(stream) as (entries, member_checksum):
+            folder, launchers = match_launchers(entries, output)
+            for name, member in working_members(entries, folder, launchers, output, recipe):
                 path = Path(name)
                 if path in required or path in removed:
                     continue
                 if name in launchers:
                     required[path] = None  # The shortcut itself authorizes the launcher.
-                elif support_file(path) and (value := matching_checksum(package, item, path, archive.parent)):
+                elif support_file(path) and (value := matching_checksum(member_checksum, member, path, archive.parent)):
                     required[path] = value
     return required
 
 
-def match_launchers(package, output):
+def match_launchers(entries, output):
     """Require a unique path match, allowing a common publisher wrapper directory."""
-    entries = [item for item in package.infolist() if not item.is_dir()]
     launchers = []
     prefixes = set()
     for target in output.shortcut_targets:
         suffix = "/" + target.casefold()
-        matches = [item.filename for item in entries if ("/" + item.filename.casefold()).endswith(suffix)]
+        matches = [name for name, _ in entries if ("/" + name.casefold()).endswith(suffix)]
         if not matches:
             if Path(target) in map(Path, output.working_files):
                 raise ValueError(message("Missing archive member: {name}", name=target))
             continue
         if len(matches) != 1:
-            raise ValueError(message("Expected exactly one ZIP member named {file}", file=target))
+            if output.path.suffix.lower() == ".zip":
+                raise ValueError(message("Expected exactly one ZIP member named {file}", file=target))
+            raise ValueError(message("Duplicate or invalid archive entry: {name}", name=target))
         parts = matches[0].split("/")
         for part in parts:
             filename(part)
@@ -126,42 +159,42 @@ def match_launchers(package, output):
         prefixes.add("/".join(parts[:-depth]))
         launchers.append("/".join(parts[-depth:]))
     if len(prefixes) > 1:
-        raise ValueError("Shortcut targets are in different ZIP folders. Specify working_files in the recipe.")
+        raise ValueError("Shortcut targets are in different archive folders. Specify working_files in the recipe.")
     return prefixes.pop() if prefixes else "", launchers
 
 
-def working_members(package, folder, launchers, output, recipe):
+def working_members(entries, folder, launchers, output, recipe):
     if not launchers:
         return
     prefix = folder + "/" if folder else ""
     seen = set()
-    for item in package.infolist():
+    for member, unsafe in entries:
         check_canceled()
-        if item.is_dir() or not item.filename.startswith(prefix):
+        if not member.startswith(prefix):
             continue
-        name = item.filename[len(prefix):]
+        name = member[len(prefix):]
         path = Path(name)
         if name not in launchers and (path in output.companions or recipe.is_portable_setting(path)):
             continue
         for part in name.split("/"):
             filename(part)
-        if name.casefold() in seen or stat.S_ISLNK(item.external_attr >> 16):
+        if name.casefold() in seen or unsafe:
             raise ValueError(message("Invalid staged item file: {name}", name=name))
         seen.add(name.casefold())
-        yield name, item
+        yield name, member
 
 
 def detect_working_files(archive, output, recipe):
-    with zipfile.ZipFile(archive) as package:
-        folder, launchers = match_launchers(package, output)
+    with archive.open("rb") as stream, working_archive(stream) as (entries, checksum):
+        folder, launchers = match_launchers(entries, output)
         apps = tuple(map(Path, launchers))
         names = list(launchers)
-        for name, item in working_members(package, folder, launchers, output, recipe):
+        for name, member in working_members(entries, folder, launchers, output, recipe):
             if name in launchers:
                 continue
             path = Path(name)
             if (path in output.required_files or runtime_file(path, apps)
-                    or (support_file(path) and matching_checksum(package, item, path, output.path.parent))):
+                    or (support_file(path) and matching_checksum(checksum, member, path, output.path.parent))):
                 names.append(name)
     output.check_required_files(names)
     return replace(recipe, working_files=tuple(names), working_folder=folder)
