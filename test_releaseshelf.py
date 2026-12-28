@@ -1383,6 +1383,96 @@ class RelfTest(unittest.TestCase):
             self.assertNotIn("files/rules.xml", json.loads(self.manifest.read_text())["published"]["stats"])
             self.assertIn("Verified", self.cli("verify", in_process=True))
 
+    def test_automatic_zip_learns_before_switching_from_explicit_files(self):
+        self.shortcut_zip(working_files=["Tool.exe", "manual.txt"], working_folder="Portable-{version}")
+        self.cli("fetch", in_process=True)
+        live = self.job / "current"
+        self.shortcut_zip("1.1")
+        with patch("fetch_store.shortcut_targets", return_value=("Tool.exe",)):
+            self.assertIn("Updated", self.cli("fetch", in_process=True))
+            self.assertEqual((live / "manual.txt").read_text(), "1.1")
+            self.assertFalse((live / "Other.exe").exists())
+            self.assertIn("Verified", self.cli("verify", in_process=True))
+
+    def test_automatic_zip_learns_untracked_files_from_verified_old_archive(self):
+        self.shortcut_zip()
+        self.cli("fetch", in_process=True)
+        live = self.job / "current"
+        for name in ("Tool.exe", "manual.txt", "helper.dll", "Tool.ini", "setup.exe"):
+            (live / name).write_text("1.0")
+        (live / "debug.pdb").write_text("mine")
+        job = self.shortcut_zip("1.1")
+        with patch("fetch_store.shortcut_targets", return_value=("Tool.exe",)):
+            with patch("fetch_store.file_in_use", side_effect=lambda p: p.name == "Tool.exe"):
+                self.assertIn("Files in use", self.cli("fetch", expected_code=2, in_process=True))
+            self.assertEqual((live / "manual.txt").read_text(), "1.0")
+            self.archive.unlink()
+            self.assertEqual(execute("resume", job, self.dest, {}).status, "Cached")
+            for name in ("Tool.exe", "helper.dll", "manual.txt"):
+                self.assertEqual((live / name).read_text(), "1.1")
+            for name in ("Tool.ini", "setup.exe"):
+                self.assertEqual((live / name).read_text(), "1.0")
+            self.assertEqual((live / "debug.pdb").read_text(), "mine")
+            self.assertIn("Verified", self.cli("verify", in_process=True))
+
+    def test_automatic_zip_does_not_learn_from_modified_archive(self):
+        self.shortcut_zip()
+        self.cli("fetch", in_process=True)
+        live = self.job / "current"
+        private = live / "manual.txt"
+        private.write_text("private")
+        with zipfile.ZipFile(live / self.archive.name, "w") as changed:
+            changed.writestr("Tool.exe", "1.0")
+            changed.writestr("manual.txt", "private")
+        self.shortcut_zip("1.1")
+        with patch("fetch_store.shortcut_targets", return_value=("Tool.exe",)):
+            self.assertIn("Updated", self.cli("fetch", in_process=True))
+            self.assertEqual(private.read_text(), "private")
+            self.assertNotIn("files/manual.txt", json.loads(self.manifest.read_text())["sha256"])
+
+    def test_automatic_zip_rejects_missing_support_before_publication(self):
+        self.shortcut_zip()
+        live = self.job / "current"
+        live.mkdir(parents=True)
+        (live / "manual.txt").write_text("1.0")
+        with patch("fetch_store.shortcut_targets", return_value=("Tool.exe",)):
+            self.cli("fetch", in_process=True)
+            before = {p: p.read_bytes() for p in live.rglob("*") if p.is_file()}
+            original = self.manifest.read_bytes()
+            with zipfile.ZipFile(live / self.archive.name) as old:
+                names = old.namelist()
+            self.shortcut_zip("1.1")
+            for missing in ("manual.txt", "helper.dll"):
+                with self.subTest(missing=missing):
+                    with zipfile.ZipFile(self.archive, "w") as new:
+                        for name in names:
+                            if name != "Portable-1.0/" + missing:
+                                new.writestr(name.replace("1.0", "1.1"), "1.1")
+                    self.assertIn("Missing archive member: " + missing, self.cli("fetch", success=False, in_process=True))
+                    self.assertEqual(self.manifest.read_bytes(), original)
+                    self.assertFalse((self.job / "pending.json").exists())
+                    self.assertEqual({p: p.read_bytes() for p in live.rglob("*") if p.is_file()}, before)
+                    self.assertIn("Verified", self.cli("verify", in_process=True))
+
+    def test_automatic_zip_rechecks_required_files_on_resume(self):
+        self.shortcut_zip()
+        live = self.job / "current"
+        with patch("fetch_store.shortcut_targets", return_value=("Tool.exe",)):
+            self.cli("fetch", in_process=True)
+            original = self.manifest.read_bytes()
+            job = self.shortcut_zip("1.1")
+            with patch("fetch_store.file_in_use", return_value=True):
+                self.cli("fetch", expected_code=2, in_process=True)
+            # Another helper was unpacked from the current ZIP while the update was waiting.
+            (live / "manual.txt").write_text("1.0")
+            result = execute("resume", job, self.dest, {})
+            self.assertIn("Missing archive member: manual.txt", result.detail)
+            self.assertEqual(self.manifest.read_bytes(), original)
+            self.assertEqual((live / "Tool.exe").read_text(), "1.0")
+            self.archive.unlink()
+            self.assertIn("Cached", self.cli("fetch", in_process=True))
+            self.assertEqual((live / "manual.txt").read_text(), "1.1")
+
     def test_automatic_zip_retries_a_brief_windows_staging_lock_without_downloading_again(self):
         self.shortcut_zip()
         rename = Path.rename

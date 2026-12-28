@@ -1489,6 +1489,35 @@ class DesktopTest(unittest.TestCase):
                 companion_actions(data)
 
     @unittest.skipUnless(sys.platform == "win32", "Local PowerShell actions require Windows")
+    def add_setup_checklist(self):
+        path = self.ui.catalog / "setup.json"
+        path.write_text(json.dumps({"type": "checklist", "id": "setup", "name": "Setup",
+                                    "steps": [{"label": "Check", "description": "Example", "powershell": "echo ok"}]}))
+        self.ui.reload(keep_results=True)
+        return path
+
+    def test_checklist_navigation_follows_saved_items_not_search(self):
+        ui = self.ui
+        button = ui.nav_buttons["checklist"]
+        self.assertFalse(button.winfo_manager())
+        path = self.add_setup_checklist()
+        self.assertEqual(button.winfo_manager(), "grid")
+        button.invoke()
+        self.assertEqual(ui.tree.get_children(), (str(path),))
+        ui.search.set("no matching checklist")
+        self.assertFalse(ui.tree.get_children())
+        self.assertEqual(button.winfo_manager(), "grid")
+        ui.search.set("")
+        path.write_text(json.dumps({"type": "checklist", "id": "setup", "steps": []}))
+        ui.reload(keep_results=True)
+        self.assertEqual(button.winfo_manager(), "grid")
+        self.assertEqual(ui.tree.get_children(), (str(path),))
+        path.unlink()
+        ui.reload(keep_results=True)
+        self.assertFalse(button.winfo_manager())
+        self.assertEqual(ui.view.get(), "all")
+        self.assertEqual(ui.tree.get_children(), self.keys)
+
     def test_checklist_only_applies_explicit_choices(self):
         from releaseshelf import main
 
@@ -2908,6 +2937,7 @@ class DesktopTest(unittest.TestCase):
                 full_height = title.master.winfo_height()
 
     def test_sidebar_toggle_sits_beside_options_and_stacks_above_when_collapsed(self):
+        self.add_setup_checklist()
         self.root.deiconify()
         options = self.ui.options_button
         toggle = self.ui.sidebar_toggle
@@ -2963,6 +2993,7 @@ class DesktopTest(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "win32", "Windows sidebar presentation")
     def test_sidebar_toggle_reveals_only_the_finished_layout(self):
+        self.add_setup_checklist()
         ui = self.ui
         self.root.deiconify()
         self.root.geometry("1120x680")
@@ -3040,6 +3071,7 @@ class DesktopTest(unittest.TestCase):
         self.assertTrue(ui.category_scrollbar.winfo_viewable())
 
     def test_options_keeps_navigation_gap_at_bottom_after_toggle_scroll_or_resize(self):
+        self.add_setup_checklist()
         self.root.deiconify()
         listing = self.ui.category_list
         recipe = json.loads(Path(self.keys[0]).read_text())
@@ -4177,7 +4209,7 @@ class DesktopTest(unittest.TestCase):
         for button in buttons:
             self.assertEqual(str(button.cget("compound")), "left")
         for view, badge in self.ui.nav_counts.items():
-            self.assertEqual(bool(badge.winfo_viewable()), view not in ("disabled", "local"))
+            self.assertEqual(bool(badge.winfo_viewable()), view not in ("checklist", "disabled", "local"))
             self.assertEqual(badge.place_info(), placements[badge])
         self.assertEqual(self.ui.search.get(), "alpha")
         self.assertTrue(nav["attention"].instate(["selected"]))
@@ -4234,6 +4266,7 @@ class DesktopTest(unittest.TestCase):
         self.assertIs(self.root.focus_get(), tree)
 
     def test_main_window_navigation_skips_unavailable_controls(self):
+        self.add_setup_checklist()
         self.root.deiconify()
         self.root.update()
         ui = self.ui
@@ -6391,10 +6424,7 @@ class DesktopTest(unittest.TestCase):
     def test_updates_view_tracks_results_and_attention_includes_recipe_errors(self):
         valid, invalid = self.keys
         nav = self.ui.nav_buttons
-        self.assertEqual([view for view, button in nav.items() if button.winfo_manager()],
-                         ["checklist", "all"])
-        nav["checklist"].invoke()
-        self.assertEqual(self.ui.empty_title.get(), "No checklists yet")
+        self.assertEqual([view for view, button in nav.items() if button.winfo_manager()], ["all"])
         Path(invalid).write_text("{")
         root = self.ui.jobs[valid].cache_root(self.dest)
         root.mkdir(parents=True)

@@ -2789,7 +2789,8 @@ class ShelfWindow:
                 self.set_app_icon(key)
         self.refresh_categories(force=not keep_results)
         view = self.view.get()
-        if ((view == "local" and not any(isinstance(job, LocalItem) for job in jobs.values()))
+        if ((view == "checklist" and not any(isinstance(job, (Checklist, ChecklistLoadError)) for job in jobs.values()))
+                or (view == "local" and not any(isinstance(job, LocalItem) for job in jobs.values()))
                 or (view == "disabled" and not any(updates_disabled(job) for job in jobs.values()))):
             self.view.set("all")
         self.refresh_view(preferred=saved or next(iter(previous), None))
@@ -2867,7 +2868,7 @@ class ShelfWindow:
                                   and (group != "updates" or key not in groups["disabled"]))
         for group, keys in groups.items():
             self.view_counts[group].set(str(len(keys)))
-            if group in ("checklist", "all") or keys:
+            if group == "all" or keys:
                 self.nav_buttons[group].grid()
             else:
                 self.nav_buttons[group].grid_remove()
